@@ -338,6 +338,15 @@ static void update_window_appmenu(GtkWindow *window, WindowData *data)
 	g_bus_get(G_BUS_TYPE_SESSION, data->appmenu_request, appmenu_bus_ready, request);
 }
 
+G_GNUC_INTERNAL void gtk_window_republish_appmenu(GtkWindow *window)
+{
+	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
+	WindowData *data = gtk_window_peek_window_data(window);
+	/* GTK keeps the GtkWindow on hide, but replaces its Wayland surface on map. */
+	if (gdk_window != NULL && GDK_IS_WAYLAND_WINDOW(gdk_window) && data != NULL && data->menus != NULL)
+		update_window_appmenu(window, data);
+}
+
 G_GNUC_INTERNAL void gtk_window_disconnect_menu_shell(GtkWindow *window, GtkMenuShell *menu_shell)
 {
 	g_debug("gtk_window_disconnect_menu_shell");
