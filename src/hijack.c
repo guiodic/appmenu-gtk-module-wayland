@@ -36,6 +36,8 @@ static void (*pre_hijacked_window_realize)(GtkWidget *widget);
 
 static void (*pre_hijacked_window_unrealize)(GtkWidget *widget);
 
+static void (*pre_hijacked_window_map)(GtkWidget *widget);
+
 #if GTK_MAJOR_VERSION == 3
 static void (*pre_hijacked_application_window_realize)(GtkWidget *widget);
 #endif
@@ -190,6 +192,14 @@ static void hijacked_window_realize(GtkWidget *widget)
 	{
 		gtk_window_get_window_data((GtkWindow *)widget);
 	}
+}
+
+static void hijacked_window_map(GtkWidget *widget)
+{
+	if (pre_hijacked_window_map != NULL)
+		pre_hijacked_window_map(widget);
+
+	gtk_window_republish_appmenu(GTK_WINDOW(widget));
 }
 
 static void hijacked_window_unrealize(GtkWidget *widget)
@@ -419,6 +429,9 @@ static void hijack_window_class_vtable(GType type)
 	if (widget_class->unrealize == pre_hijacked_window_unrealize)
 		widget_class->unrealize = hijacked_window_unrealize;
 
+	if (widget_class->map == pre_hijacked_window_map)
+		widget_class->map = hijacked_window_map;
+
 	children = g_type_children(type, &n);
 
 	for (i = 0; i < n; i++)
@@ -455,6 +468,7 @@ G_GNUC_INTERNAL void store_pre_hijacked()
 	{
 		pre_hijacked_window_realize   = widget_class->realize;
 		pre_hijacked_window_unrealize = widget_class->unrealize;
+		pre_hijacked_window_map       = widget_class->map;
 		hijack_window_class_vtable(GTK_TYPE_WINDOW);
 		g_type_class_unref(widget_class);
 	}
