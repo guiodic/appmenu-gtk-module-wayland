@@ -15,7 +15,7 @@ typedef struct {
     char *owner;
     guint probe_timer, probe_attempts;
     char *path;
-    GPtrArray *models, *edits;
+    GPtrArray *models, *edits, *submenus, *previous;
     GObject *edit_watch;
     guint verify, retries, idle, watch, global;
     gboolean registrar, hidden, complete;
@@ -317,6 +317,127 @@ static gboolean observe_native(Export *e, DbusmenuMenuitem *item, Action *a)
     return enabled;
 }
 
+static gpointer action_group(Export *e, const char *name)
+{
+    if (g_str_has_prefix(name, "win.")) return e->window;
+    if (g_str_has_prefix(name, "app.")) return gtk_window_get_application(e->window);
+    return NULL;
+}
+
+typedef struct {
+    GMenuModel *model;
+    GAction *action;
+    int id, parent;
+    gboolean open;
+} Submenu;
+
+static void set_open(Submenu *sub, gboolean open)
+{
+    if (!sub->action || sub->open == open) return;
+    sub->open = open;
+    /* Application callbacks may destroy the window or replace the model. */
+    g_autoptr(GAction) action = g_object_ref(sub->action);
+    g_action_change_state(action, g_variant_new_boolean(open));
+}
+
+static void free_submenu(gpointer data)
+{
+    Submenu *sub = data;
+    set_open(sub, FALSE);
+    g_clear_object(&sub->action);
+    g_object_unref(sub->model);
+    g_free(sub);
+}
+
+static gboolean about_to_show(DbusmenuMenuitem *item, GObject *token)
+{
+    Export *e = g_object_get_data(token, KEY);
+    if (!e) return FALSE;
+    for (guint i = 0; i < e->submenus->len; i++) {
+        Submenu *sub = e->submenus->pdata[i];
+        if (sub->id != dbusmenu_menuitem_get_id(item)) continue;
+        set_open(sub, TRUE);
+        e = g_object_get_data(token, KEY);
+        return e && e->idle;
+    }
+    return FALSE;
+}
+
+static gboolean submenu_event(DbusmenuMenuitem *item, const char *event,
+                              GVariant *value, guint time, GObject *token)
+{
+    if (g_str_equal(event, "opened")) {
+        about_to_show(item, token);
+        return TRUE;
+    }
+    Export *e = g_object_get_data(token, KEY);
+    if (!e || !g_str_equal(event, "closed")) return FALSE;
+
+    /* Some clients only close the parent. Walk the pre-order list before
+     * calling application code, then close descendants first. */
+    g_autoptr(GHashTable) closed = g_hash_table_new(NULL, NULL);
+    g_autoptr(GPtrArray) actions = g_ptr_array_new_with_free_func(g_object_unref);
+    int id = dbusmenu_menuitem_get_id(item);
+    g_hash_table_add(closed, GINT_TO_POINTER(id));
+    for (guint i = 0; i < e->submenus->len; i++) {
+        Submenu *sub = e->submenus->pdata[i];
+        if (sub->id != id && !g_hash_table_contains(closed, GINT_TO_POINTER(sub->parent)))
+            continue;
+        g_hash_table_add(closed, GINT_TO_POINTER(sub->id));
+        if (sub->open) {
+            sub->open = FALSE;
+            g_ptr_array_add(actions, g_object_ref(sub->action));
+        }
+    }
+    for (guint i = actions->len; i > 0; i--)
+        g_action_change_state(actions->pdata[i - 1], g_variant_new_boolean(FALSE));
+    return TRUE;
+}
+
+/* Clients keep the original ID from AboutToShow through closed, even
+ * when populating a lazy menu causes a complete layout rebuild. */
+static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *model,
+                                     const char *name)
+{
+    GAction *action = NULL;
+    if (name) {
+        gpointer group = action_group(e, name);
+        if (G_IS_ACTION_MAP(group))
+            action = g_action_map_lookup_action(group, name + 4);
+        const GVariantType *type = action ? g_action_get_state_type(action) : NULL;
+        if (!type || !g_variant_type_equal(type, G_VARIANT_TYPE_BOOLEAN)) {
+            action = NULL;
+            e->complete = FALSE;
+        } else {
+            e->commands++;
+        }
+    }
+    Submenu *sub = NULL;
+    for (guint i = 0; i < e->previous->len; i++) {
+        Submenu *old = e->previous->pdata[i];
+        if (old->parent == parent && old->model == model && old->action == action) {
+            sub = g_ptr_array_steal_index(e->previous, i);
+            break;
+        }
+    }
+    DbusmenuMenuitem *item;
+    if (sub) {
+        item = dbusmenu_menuitem_new_with_id(sub->id);
+    } else {
+        item = dbusmenu_menuitem_new();
+        sub = g_new0(Submenu, 1);
+        sub->model = g_object_ref(model);
+        sub->parent = parent;
+        sub->id = dbusmenu_menuitem_get_id(item);
+        if (action) sub->action = g_object_ref(action);
+    }
+    g_ptr_array_add(e->submenus, sub);
+    if (action)
+        g_signal_connect_object(item, "about-to-show", G_CALLBACK(about_to_show), e->pending, 0);
+    g_signal_connect_object(item, "event", G_CALLBACK(submenu_event), e->pending, 0);
+    return item;
+}
+
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
                         int index, char *name)
 {
@@ -333,11 +454,7 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         return;
     }
 
-    gpointer group = NULL;
-    if (g_str_has_prefix(name, "win."))
-        group = e->window;
-    if (g_str_has_prefix(name, "app."))
-        group = gtk_window_get_application(e->window);
+    gpointer group = action_group(e, name);
     if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
         if (window_shortcut(e->window, item, a)) {
             a->fallback = TRUE;
@@ -367,8 +484,16 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
     }
 }
 
+static char *qualified_name(GMenuModel *model, int index, const char *attribute,
+                            const char *prefix)
+{
+    g_autofree char *name = NULL;
+    if (!g_menu_model_get_item_attribute(model, index, attribute, "s", &name)) return NULL;
+    return prefix ? g_strconcat(prefix, ".", name, NULL) : g_steal_pointer(&name);
+}
+
 static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
-                         guint depth)
+                         guint depth, const char *prefix, int parent_id)
 {
     if (depth > 32) {
         e->complete = FALSE;
@@ -377,6 +502,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
     observe(e, G_OBJECT(model), "items-changed");
     gboolean after_section = FALSE;
     for (int i = 0; i < g_menu_model_get_n_items(model); i++) {
+        g_autofree char *ns = qualified_name(model, i, "action-namespace", prefix);
         g_autoptr(GMenuModel) section = g_menu_model_get_item_link(model, i, "section");
         if (section && !g_menu_model_get_n_items(section)) {
             observe(e, G_OBJECT(section), "items-changed");
@@ -390,7 +516,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         }
         after_section = section != NULL;
         if (section) {
-            append_model(e, parent, section, depth + 1);
+            append_model(e, parent, section, depth + 1, ns ? ns : prefix, parent_id);
             continue;
         }
         g_autofree char *label = NULL;
@@ -399,7 +525,11 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
             e->complete = FALSE;
             continue;
         }
-        DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+        g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, "submenu");
+        g_autofree char *lazy = qualified_name(model, i, "submenu-action", prefix);
+        DbusmenuMenuitem *item = sub
+            ? submenu_item(e, parent_id, sub, lazy)
+            : dbusmenu_menuitem_new();
         dbusmenu_menuitem_property_set(item, "label", label);
         g_autoptr(GVariant) serialized =
             g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ICON, NULL);
@@ -411,17 +541,12 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
                     dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
             }
         }
-        g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, "submenu");
         char *name = NULL;
         if (sub) {
-            /* GTK drives submenu-action on open/close. Until DBusMenu does the
-             * same, keep the local menu accessible even with static siblings. */
-            g_autoptr(GVariant) lazy = g_menu_model_get_item_attribute_value(
-                model, i, "submenu-action", NULL);
-            if (lazy) e->complete = FALSE;
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
-            append_model(e, item, sub, depth + 1);
-        } else if (g_menu_model_get_item_attribute(model, i, "action", "s", &name)) {
+            append_model(e, item, sub, depth + 1, ns ? ns : prefix,
+                         dbusmenu_menuitem_get_id(item));
+        } else if ((name = qualified_name(model, i, "action", prefix))) {
             e->commands++;
             bind_action(e, item, model, i, name);
         } else {
@@ -485,14 +610,18 @@ static gboolean rebuild(gpointer data)
     GMenuModel *model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(e->bar));
     g_ptr_array_set_size(e->edits, 0);
     e->commands = 0;
+    e->previous = e->submenus;
+    e->submenus = g_ptr_array_new_with_free_func(free_submenu);
     e->complete = TRUE;
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
-    if (model) append_model(e, root, model, 0);
+    if (model) append_model(e, root, model, 0, NULL, 0);
+    g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
     if (!e->commands) e->complete = FALSE;
     watch_edits(e);
     dbusmenu_server_set_root(e->server, root);
     g_clear_object(&e->root);
     e->root = root;
+    g_autoptr(GPtrArray) removed = g_steal_pointer(&e->previous);
     visibility(e);
     return G_SOURCE_REMOVE;
 }
@@ -652,6 +781,7 @@ static void cleanup(gpointer data)
     g_clear_object(&e->edit_watch);
     g_ptr_array_unref(e->edits);
     g_ptr_array_unref(e->models);
+    g_ptr_array_unref(e->submenus);
     g_object_set_data(G_OBJECT(e->window), KEY, NULL);
     gtk_widget_remove_controller(GTK_WIDGET(e->window), e->keys);
     g_clear_object(&e->root);
@@ -729,6 +859,7 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     e->keys = gtk_event_controller_key_new();
     g_signal_connect(e->keys, "key-pressed", G_CALLBACK(mnemonic), e);
     gtk_widget_add_controller(GTK_WIDGET(window), e->keys);
+    e->submenus = g_ptr_array_new_with_free_func(free_submenu);
     e->edits = g_ptr_array_new();
     g_signal_connect_swapped(window, "notify::focus-widget", G_CALLBACK(watch_edits), e);
     e->models = g_ptr_array_new_with_free_func(g_object_unref);

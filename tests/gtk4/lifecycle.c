@@ -126,6 +126,8 @@ int main(int argc, char **argv)
         g_autoptr(GMenuItem) item = g_menu_item_new_submenu("Lazy", G_MENU_MODEL(empty));
         g_menu_item_set_attribute(item, "submenu-action", "s", "app.lazy");
         g_menu_append_item(model, item);
+        expect_visible(bar, FALSE);
+        g_action_map_remove_action(G_ACTION_MAP(app), "lazy");
         expect_visible(bar, TRUE);
         g_menu_remove(model, 1);
         g_menu_append(sub, "Another", "app.test");

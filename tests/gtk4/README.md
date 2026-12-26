@@ -60,8 +60,10 @@ unique plain menu command with the same label. It still activates the original
 action by name. Ambiguous or parameterized unresolved actions keep the local
 bar visible. Standard action enabled and toggle updates preserve item IDs.
 Structural changes rebuild the tree. The first registered GtkApplication
-accelerator is exported at build time. Non-themed icons, hidden-when, lazy
-submenu actions and custom widgets are not fully represented.
+accelerator is exported at build time. Boolean win. and app. submenu-action entries
+receive a change-state request on AboutToShow or opened and reset on closed,
+removal or teardown. Clients that omit closed may leave the action open until
+teardown. Non-themed icons, hidden-when and custom widgets are not fully represented.
 Only run with trusted applications on a trusted session bus. Other clients
 on that bus can activate exported menu items.
 

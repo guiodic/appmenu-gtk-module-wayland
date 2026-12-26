@@ -63,6 +63,17 @@ static void icon_item(GMenu *menu, const char *label, const char *name,
     g_menu_append_item(menu, item);
 }
 
+static void populate(GSimpleAction *action, GVariant *state, GMenu *menu)
+{
+    g_simple_action_set_state(action, state);
+    if (g_variant_get_boolean(state)) {
+        g_assert_cmpint(g_menu_model_get_n_items(G_MENU_MODEL(menu)), ==, 0);
+        g_menu_append(menu, "Loaded", "win.command::Loaded");
+    } else {
+        g_menu_remove_all(menu);
+    }
+}
+
 static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
 {
     GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
@@ -88,6 +99,15 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     GActionMap *map = G_ACTION_MAP(window);
     g_action_map_add_action_entries(map, entries, G_N_ELEMENTS(entries), status);
     g_simple_action_set_enabled(G_SIMPLE_ACTION(g_action_map_lookup_action(map, "print")), FALSE);
+
+    g_autoptr(GMenu) dynamic = g_menu_new();
+    g_autoptr(GSimpleAction) lazy = g_simple_action_new_stateful(
+        "lazy", NULL, g_variant_new_boolean(FALSE));
+    g_signal_connect_object(lazy, "change-state", G_CALLBACK(populate), dynamic, 0);
+    g_action_map_add_action(map, G_ACTION(lazy));
+    g_autoptr(GMenuItem) recent = g_menu_item_new_submenu("Recent", G_MENU_MODEL(dynamic));
+    g_menu_item_set_attribute(recent, "submenu-action", "s", "win.lazy");
+    g_menu_append_item(menu, recent);
 
     g_autoptr(GMenu) commands = g_menu_new();
     icon_item(commands, "New", "document-new", "win.command::New");

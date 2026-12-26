@@ -38,6 +38,27 @@ expect() {
     echo "Missing $1 $2 $3" >&2
     exit 1
 }
+absent() {
+    for i in $(seq 1 30); do
+        layout=$(call GetLayout 0 -1 '[]')
+        if [ -z "$(item "$1")" ]; then return; fi
+        sleep .03
+    done
+    echo "Unexpected $1" >&2
+    exit 1
+}
+recent=$(item Recent)
+absent Loaded
+call AboutToShow "$recent"
+expect Loaded enabled true
+call Event "$recent" opened '<0>' 0
+call GetLayout "$recent" -1 '[]' | grep -q Loaded
+call Event "$recent" closed '<0>' 0
+absent Loaded
+call Event "$recent" opened '<0>' 0
+expect Loaded enabled true
+call Event "$recent" closed '<0>' 0
+absent Loaded
 expect Save icon-name "'document-save'"
 call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
