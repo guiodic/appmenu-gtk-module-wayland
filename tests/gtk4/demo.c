@@ -39,8 +39,89 @@ static void example(GSimpleAction *action, GVariant *parameter, gpointer data)
     g_timeout_add_full(G_PRIORITY_DEFAULT, 150, update, g_object_ref(data), g_object_unref);
 }
 
+static void command(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    GtkLabel *status = data;
+    g_autofree char *message = g_strdup_printf("Last command · %s",
+                                              g_variant_get_string(parameter, NULL));
+    gtk_label_set_text(status, message);
+}
+
+static void icon_item(GMenu *menu, const char *label, const char *name,
+                      const char *action)
+{
+    g_autoptr(GMenuItem) item = g_menu_item_new(label, action);
+    g_autoptr(GIcon) icon = g_themed_icon_new(name);
+    g_menu_item_set_icon(item, icon);
+    g_menu_append_item(menu, item);
+}
+
+static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
+{
+    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_top(panel, 24);
+    gtk_widget_set_margin_bottom(panel, 24);
+    gtk_widget_set_margin_start(panel, 24);
+    gtk_widget_set_margin_end(panel, 24);
+    gtk_box_append(GTK_BOX(box), panel);
+    GtkWidget *title = gtk_label_new("GTK4 menu test");
+    gtk_widget_add_css_class(title, "title-1");
+    gtk_box_append(GTK_BOX(panel), title);
+    gtk_box_append(GTK_BOX(panel), gtk_label_new("Change a setting here or in the View menu."));
+    GtkWidget *status = gtk_label_new("Try an icon in Commands");
+    gtk_widget_add_css_class(status, "dim-label");
+
+    const GActionEntry entries[] = {
+        { .name = "command", .activate = command, .parameter_type = "s" },
+        { .name = "grid", .state = "true" },
+        { .name = "guides", .state = "false" },
+        { .name = "size", .parameter_type = "s", .state = "'Medium'" },
+        { .name = "print" }
+    };
+    GActionMap *map = G_ACTION_MAP(window);
+    g_action_map_add_action_entries(map, entries, G_N_ELEMENTS(entries), status);
+    g_simple_action_set_enabled(G_SIMPLE_ACTION(g_action_map_lookup_action(map, "print")), FALSE);
+
+    g_autoptr(GMenu) commands = g_menu_new();
+    icon_item(commands, "New", "document-new", "win.command::New");
+    icon_item(commands, "Open", "document-open", "win.command::Open");
+    icon_item(commands, "Save", "document-save", "win.command::Save");
+    icon_item(commands, "Print", "document-print", "win.print");
+    g_menu_append_submenu(menu, "Commands", G_MENU_MODEL(commands));
+
+    g_autoptr(GMenu) view = g_menu_new();
+    g_autoptr(GMenu) options = g_menu_new();
+    g_autoptr(GMenu) sizes = g_menu_new();
+    const char *labels[] = {"Grid", "Guides", "Small", "Medium", "Large"};
+    const char *names[] = {"win.grid", "win.guides", "win.size", "win.size", "win.size"};
+    GtkCheckButton *group = NULL;
+    GtkWidget *row = NULL;
+    for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
+        if (i == 0 || i == 2) {
+            row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+            gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
+            gtk_box_append(GTK_BOX(panel), row);
+        }
+        GtkWidget *button = gtk_check_button_new_with_label(labels[i]);
+        if (i >= 2) {
+            if (group) gtk_check_button_set_group(GTK_CHECK_BUTTON(button), group);
+            else group = GTK_CHECK_BUTTON(button);
+        }
+        g_autofree char *detailed = g_action_print_detailed_name(names[i],
+            i >= 2 ? g_variant_new_string(labels[i]) : NULL);
+        gtk_actionable_set_detailed_action_name(GTK_ACTIONABLE(button), detailed);
+        gtk_box_append(GTK_BOX(row), button);
+        g_menu_append(i < 2 ? options : sizes, labels[i], detailed);
+    }
+    g_menu_append_section(view, NULL, G_MENU_MODEL(options));
+    g_menu_append_submenu(view, "Size", G_MENU_MODEL(sizes));
+    g_menu_append_submenu(menu, "View", G_MENU_MODEL(view));
+    gtk_box_append(GTK_BOX(panel), status);
+}
+
 int main(int argc, char **argv)
 {
+    gboolean interactive = argc > 1 && g_str_equal(argv[1], "--interactive");
     gtk_init();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     if (!g_application_register(G_APPLICATION(app), NULL, NULL)) return 1;
@@ -54,6 +135,7 @@ int main(int argc, char **argv)
     GMenu *menu = make_menu("File");
     g_signal_connect_object(action, "activate", G_CALLBACK(example), menu, 0);
     gtk_box_append(GTK_BOX(box), gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(menu)));
+    add_controls(window, box, menu);
     g_object_unref(menu);
     GtkWidget *button = gtk_menu_button_new();
     menu = make_menu("Ignored");
@@ -72,9 +154,12 @@ int main(int argc, char **argv)
         g_timeout_add(2500, remap, window);
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
     guint timeout = entry ? 5000 : 400;
-    if (entry && g_str_equal(argv[1], "--interactive")) timeout = 60000;
-    g_timeout_add(timeout, finish, loop);
+    if (interactive)
+        g_signal_connect_swapped(window, "hide", G_CALLBACK(g_main_loop_quit), loop);
+    else
+        g_timeout_add(timeout, finish, loop);
     g_main_loop_run(loop);
+    g_signal_handlers_disconnect_by_data(window, loop);
     g_main_loop_unref(loop);
     if (entry && g_str_equal(argv[1], "--check-input"))
         g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "Ciao42");

@@ -22,15 +22,35 @@ layout=$(call GetLayout 0 -1 '[]')
 echo "$layout"
 echo "$layout" | grep -q "'File'"
 if echo "$layout" | grep -q Ignored; then exit 1; fi
-id=$(echo "$layout" | sed -n "s/.*<(\([0-9]*\), {[^}]*'Example'.*/\1/p")
-test -n "$id"
-call Event "$id" clicked '<0>' 0
-for i in $(seq 1 20); do
-    sleep .05
-    layout=$(call GetLayout 0 -1 '[]')
-    if echo "$layout" | grep -q "'enabled': <false>"; then break; fi
-done
-echo "$layout" | grep -q "'enabled': <false>"
+# The exporter may allocate new IDs after every state change.
+item() {
+    echo "$layout" | sed -n "s/.*<(\\([0-9]*\\), {[^}]*'label': <'$1'>.*/\\1/p"
+}
+expect() {
+    for i in $(seq 1 30); do
+        layout=$(call GetLayout 0 -1 '[]')
+        id=$(item "$1")
+        if [ -n "$id" ] && call GetProperty "$id" "$2" | grep -Fq "<$3>"; then
+            return
+        fi
+        sleep .03
+    done
+    echo "Missing $1 $2 $3" >&2
+    exit 1
+}
+expect Save icon-name "'document-save'"
+expect Print enabled false
+expect Grid toggle-type "'checkmark'"
+expect Grid toggle-state 1
+call Event "$(item Grid)" clicked '<0>' 0
+expect Grid toggle-state 0
+expect Medium toggle-state 1
+expect Large toggle-type "'radio'"
+call Event "$(item Large)" clicked '<0>' 0
+expect Large toggle-state 1
+expect Medium toggle-state 0
+call Event "$(item Example)" clicked '<0>' 0
+expect Example enabled false
 sleep .3
 call GetLayout 0 -1 "[]" | grep -q Added
 for i in $(seq 1 70); do

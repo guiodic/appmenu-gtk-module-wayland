@@ -14,8 +14,16 @@ GDK_BACKEND=wayland make check-dbus
 GTK_PATH="$PWD/build${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland ./build/demo --interactive
 ```
 
-The interactive demo stays open for 60 seconds. Try File → Example.
-The action prints its target, disables itself and adds Edit.
+The interactive demo stays open until closed. Try these checks in the
+local menu and the global menu.
+
+* Commands → New, Open and Save update the status line. Print is disabled.
+  The module exports themed icon names. Rendering depends on the client
+  and installed theme.
+* View → Grid and Guides toggle independently. View → Size offers three
+  mutually exclusive choices. Compare the controls in the window and
+  menu after changing either one.
+* File → Example prints its target, disables itself and adds Edit.
 For a keyboard test run the demo with --check-input and type Ciao42 within
 five seconds. check-dbus uses dbus-run-session and gdbus to verify layout,
 activation, enabled state, model changes and re-export on remap.
@@ -39,7 +47,7 @@ The first mapped GtkPopoverMenuBar per window is exported on the session
 bus. Application models without a mapped bar are only logged. GtkMenuButton
 is ignored. Action state tracking covers win. and app. groups. Other prefixes
 use GTK widget action lookup and keep the bar local. Model changes rebuild
-the tree and can change item IDs. Icons, shortcuts, hidden-when, lazy
+the tree and can change item IDs. Non-themed icons, shortcuts, hidden-when, lazy
 submenu actions and custom widgets are not fully represented.
 Only run with trusted applications on a trusted session bus. Other clients
 on that bus can activate exported menu items.

@@ -122,6 +122,16 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         }
         DbusmenuMenuitem *item = dbusmenu_menuitem_new();
         dbusmenu_menuitem_property_set(item, "label", label);
+        g_autoptr(GVariant) serialized =
+            g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ICON, NULL);
+        if (serialized) {
+            g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
+            if (G_IS_THEMED_ICON(icon)) {
+                const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
+                if (names && names[0])
+                    dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
+            }
+        }
         g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, "submenu");
         char *name = NULL;
         if (sub) {
