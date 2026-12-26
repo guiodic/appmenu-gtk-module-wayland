@@ -90,6 +90,16 @@ int main(int argc, char **argv)
     g_assert_nonnull(g_object_get_data(G_OBJECT(first), "appmenu4-export"));
     expect_visible(bar, !hiding);
     if (hiding) {
+        g_menu_append(sub, "Late", "extra.test");
+        expect_visible(bar, TRUE);
+        g_autoptr(GSimpleActionGroup) extra = g_simple_action_group_new();
+        g_action_map_add_action(G_ACTION_MAP(extra), G_ACTION(action));
+        gtk_widget_insert_action_group(GTK_WIDGET(first), "extra", G_ACTION_GROUP(extra));
+        expect_visible(bar, FALSE);
+        gtk_widget_insert_action_group(GTK_WIDGET(first), "extra", NULL);
+        expect_visible(bar, TRUE);
+        g_menu_remove(sub, 2);
+        expect_visible(bar, FALSE);
         g_menu_remove_all(sub);
         expect_visible(bar, TRUE);
         g_menu_append(sub, "Test", "app.test");

@@ -26,7 +26,7 @@ typedef struct {
     GWeakRef widget;
     char *name;
     GVariant *target;
-    gboolean via_shortcut;
+    gboolean fallback;
 } Action;
 
 static void free_action(gpointer data, GClosure *closure)
@@ -172,10 +172,10 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
     GtkWidget *target = !a->target && editing_action(a->name)
         ? edit_target(e->window, a->name) : widget;
     if (!target || (!a->target && editing_action(a->name) && !edit_enabled(target, a->name))) return;
-    gboolean via_shortcut = a->via_shortcut;
-    if (!gtk_widget_activate_action_variant(target, a->name, a->target) && via_shortcut &&
+    gboolean fallback = a->fallback;
+    if (!gtk_widget_activate_action_variant(target, a->name, a->target) && fallback &&
         g_object_get_data(G_OBJECT(widget), KEY) == e) {
-        /* A shortcut can outlive its inserted action group. */
+        /* The inserted action group may have gone away. */
         e->complete = FALSE;
         visibility(e);
     }
@@ -279,6 +279,42 @@ static gboolean window_shortcut(GtkWindow *window, DbusmenuMenuitem *item, Actio
     return FALSE;
 }
 
+/* GTK has no getter or insertion signal for widget action groups. Observe
+ * the native menu's sensitivity only for a unique, plain command. Never
+ * use a label to dispatch an action or to choose between duplicate items. */
+static void find_native(GtkWidget *parent, const char *label, GtkWidget **match, guint *count)
+{
+    for (GtkWidget *w = gtk_widget_get_first_child(parent); w && *count < 2;
+         w = gtk_widget_get_next_sibling(w)) {
+        if (GTK_IS_LABEL(w) && g_str_equal(gtk_label_get_label(GTK_LABEL(w)), label) &&
+            gtk_widget_get_ancestor(w, GTK_TYPE_POPOVER_MENU)) {
+            GtkWidget *button = gtk_widget_get_parent(w);
+            if (GTK_IS_ACTIONABLE(button) &&
+                gtk_accessible_get_accessible_role(GTK_ACCESSIBLE(button)) == GTK_ACCESSIBLE_ROLE_MENU_ITEM) {
+                *match = button;
+                (*count)++;
+            }
+        }
+        find_native(w, label, match, count);
+    }
+}
+
+static gboolean observe_native(Export *e, DbusmenuMenuitem *item, Action *a)
+{
+    if (a->target) return FALSE;
+    GtkWidget *button = NULL;
+    guint count = 0;
+    find_native(e->bar, dbusmenu_menuitem_property_get(item, "label"), &button, &count);
+    if (count != 1) return FALSE;
+    const char *name = gtk_actionable_get_action_name(GTK_ACTIONABLE(button));
+    if (name && !g_str_equal(name, a->name)) return FALSE;
+    observe(e, G_OBJECT(button), "notify::sensitive");
+    gboolean enabled = gtk_widget_get_sensitive(button);
+    dbusmenu_menuitem_property_set_bool(item, "enabled", enabled);
+    a->fallback = TRUE;
+    return enabled;
+}
+
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
                         int index, char *name)
 {
@@ -302,7 +338,11 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         group = gtk_window_get_application(e->window);
     if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
         if (window_shortcut(e->window, item, a)) {
-            a->via_shortcut = TRUE;
+            a->fallback = TRUE;
+            return;
+        }
+        if (observe_native(e, item, a)) {
+            shortcut(gtk_window_get_application(e->window), item, a);
             return;
         }
         if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 unresolved %s\n", name);

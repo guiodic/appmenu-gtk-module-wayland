@@ -48,8 +48,10 @@ Use the private versioned install directory documented in the root README.
 
 The first mapped GtkPopoverMenuBar per window is exported on the session
 bus. Application models without a mapped bar are only logged. GtkMenuButton
-is ignored. Action state tracking covers win. and app. groups. Standard text editing actions follow the focused widget. Other prefixes
-use GTK widget action lookup and keep the bar local. Enabled and toggle updates preserve item IDs.
+is ignored. Action state tracking covers win. and app. groups. Standard text editing actions follow the focused widget. For a late widget action group the module observes the sensitivity of a
+unique plain menu command with the same label. It still activates the original
+action by name. Ambiguous or parameterized unresolved actions keep the local
+bar visible. Enabled and toggle updates preserve item IDs.
 Structural changes rebuild the tree. The first registered GtkApplication
 accelerator is exported at build time. Non-themed icons, hidden-when, lazy
 submenu actions and custom widgets are not fully represented.
