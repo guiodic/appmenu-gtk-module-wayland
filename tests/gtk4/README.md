@@ -71,10 +71,10 @@ If GTK fails to resolve an activation, the local bar is restored.
 
 ### Window lifetime regression
 
-Run `ctest -V -R gtk4-lifecycle` from the CMake build directory with a
+Run `ctest -V -R 'gtk4-(lifecycle|hiding)'` from the CMake build directory with a
 graphical display. CTest creates a private bus for the test registrar.
 Do not start the lifecycle binary directly on your desktop bus.
 The test shares a menu between two windows, changes the model, remaps one
-window and closes twenty more windows with updates pending. On a compositor
-with the KWin appmenu protocol, look for `Automatic hiding active: 1`.
-Other compositors exercise the visible-bar path.
+window and closes twenty more windows with updates pending. The separate
+gtk4-hiding test checks the Wayland registry before starting. It requires the
+bar to hide on supported compositors and reports a skip elsewhere.

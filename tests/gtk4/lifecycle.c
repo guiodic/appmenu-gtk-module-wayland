@@ -1,4 +1,30 @@
 #include <gtk/gtk.h>
+#include <gdk/wayland/gdkwayland.h>
+#include <wayland-client.h>
+
+static void global(void *data, struct wl_registry *registry, uint32_t name,
+                   const char *interface, uint32_t version)
+{
+    if (g_str_equal(interface, "org_kde_kwin_appmenu_manager"))
+        *(gboolean *)data = TRUE;
+}
+
+static void removed(void *data, struct wl_registry *registry, uint32_t name) {}
+
+static gboolean has_appmenu(void)
+{
+    GdkDisplay *display = gdk_display_get_default();
+    if (!GDK_IS_WAYLAND_DISPLAY(display)) return FALSE;
+    struct wl_display *wl = gdk_wayland_display_get_wl_display(display);
+    struct wl_registry *registry = wl_display_get_registry(wl);
+    static const struct wl_registry_listener listener = {global, removed};
+    gboolean found = FALSE;
+    wl_registry_add_listener(registry, &listener, &found);
+    int status = wl_display_roundtrip(wl);
+    wl_registry_destroy(registry);
+    g_assert_cmpint(status, >=, 0);
+    return found;
+}
 
 /* Run only on an isolated test bus. When the compositor implements the
  * appmenu protocol the registrar also exercises the hidden-bar path. */
@@ -15,6 +41,13 @@ static void drain(guint ms)
     g_main_loop_run(loop);
 }
 
+static void expect_visible(GtkWidget *bar, gboolean visible)
+{
+    for (int i = 0; i < 200 && gtk_widget_get_visible(bar) != visible; i++)
+        drain(10);
+    g_assert_cmpint(gtk_widget_get_visible(bar), ==, visible);
+}
+
 static GtkWidget *present(GtkApplication *app, GMenu *model, GtkWindow **window)
 {
     *window = GTK_WINDOW(gtk_application_window_new(app));
@@ -25,14 +58,16 @@ static GtkWidget *present(GtkApplication *app, GMenu *model, GtkWindow **window)
     return bar;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     gtk_init();
+    gboolean hiding = argc > 1 && g_str_equal(argv[1], "--hiding");
+    if (hiding && !has_appmenu()) return 77;
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
-    guint owner = g_bus_own_name_on_connection(g_application_get_dbus_connection(G_APPLICATION(app)),
+    guint owner = hiding ? g_bus_own_name_on_connection(g_application_get_dbus_connection(G_APPLICATION(app)),
         "com.canonical.AppMenu.Registrar", G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,
-        NULL, NULL, NULL, NULL);
+        NULL, NULL, NULL, NULL) : 0;
     g_autoptr(GSimpleAction) action = g_simple_action_new("test", NULL);
     g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(action));
     g_autoptr(GMenu) model = g_menu_new();
@@ -43,9 +78,7 @@ int main(void)
     GtkWindow *first, *second;
     GtkWidget *bar = present(app, model, &first);
     present(app, model, &second);
-    drain(200);
-    gboolean hidden = !gtk_widget_get_visible(bar);
-    g_print("Automatic hiding active: %d\n", hidden);
+    expect_visible(bar, !hiding);
     g_menu_append(sub, "Another", "app.test");
     drain(100);
     gtk_widget_set_visible(GTK_WIDGET(first), FALSE);
@@ -55,10 +88,9 @@ int main(void)
     gtk_window_present(first);
     drain(150);
     g_assert_nonnull(g_object_get_data(G_OBJECT(first), "appmenu4-export"));
-    if (hidden) g_assert_false(gtk_widget_get_visible(bar));
-    g_bus_unown_name(owner);
-    drain(100);
-    g_assert_true(gtk_widget_get_visible(bar));
+    expect_visible(bar, !hiding);
+    if (owner) g_bus_unown_name(owner);
+    expect_visible(bar, TRUE);
     gtk_window_destroy(first);
     gtk_window_destroy(second);
 

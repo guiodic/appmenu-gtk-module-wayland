@@ -37,11 +37,14 @@ if(BUILD_TESTS)
 
     add_executable(appmenu4-lifecycle "${test_dir}/lifecycle.c")
     target_link_libraries(appmenu4-lifecycle PRIVATE PkgConfig::GTK4_DEPS)
-    add_test(NAME gtk4-lifecycle COMMAND "${GTK4_DBUS_RUN_SESSION}" --
+    set(lifecycle_command "${GTK4_DBUS_RUN_SESSION}" --
         "${CMAKE_COMMAND}" -E env "GTK_PATH=${CMAKE_CURRENT_BINARY_DIR}"
         APPMENU4_HIDE=1 APPMENU4_DISABLE=0 G_DEBUG=fatal-criticals
         $<TARGET_FILE:appmenu4-lifecycle>)
-    set_tests_properties(gtk4-lifecycle PROPERTIES TIMEOUT 20)
+    add_test(NAME gtk4-lifecycle COMMAND ${lifecycle_command})
+    add_test(NAME gtk4-hiding COMMAND ${lifecycle_command} --hiding)
+    set_tests_properties(gtk4-lifecycle gtk4-hiding PROPERTIES TIMEOUT 20)
+    set_tests_properties(gtk4-hiding PROPERTIES SKIP_RETURN_CODE 77)
 
     # Exercise the generated startup script without requiring an installation.
     set(gtk4_root "${CMAKE_CURRENT_BINARY_DIR}/session-test")
