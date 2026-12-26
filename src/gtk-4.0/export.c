@@ -11,6 +11,7 @@ typedef struct {
     DbusmenuMenuitem *root;
     GtkEventController *keys;
     GDBusConnection *bus;
+    GCancellable *pending;
     char *path;
     GPtrArray *models;
     guint verify, retries, idle, watch, global;
@@ -408,27 +409,27 @@ static void vanished(GDBusConnection *bus, const char *name, gpointer data)
 
 static gboolean verify(gpointer data);
 
-/* Check that libdbusmenu has registered its object before telling KWin. */
+static void retry(Export *e, GSourceFunc step, GError *error)
+{
+    if (e->retries < 5 && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        e->verify = g_timeout_add(50u << e->retries, step, e);
+        e->retries++;
+    } else {
+        g_debug("appmenu4: %s", error->message);
+    }
+}
+
+/* Each map owns a distinct cancellation token. Late completions cannot
+ * reach a destroyed export or a newer export for the same widget. */
 static void ready(GObject *bus, GAsyncResult *result, gpointer data)
 {
-    GWeakRef *ref = data;
-    g_autoptr(GObject) server = g_weak_ref_get(ref);
-    g_weak_ref_clear(ref);
-    g_free(ref);
+    g_autoptr(GCancellable) token = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, &error);
-    Export *e = server ? g_object_get_data(server, KEY) : NULL;
+    Export *e = g_object_get_data(G_OBJECT(token), KEY);
     if (!e || e->registry) return;
     if (!reply) {
-        /* Object registration may still be queued on the main context. */
-        if (e->retries < 4 &&
-            (g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
-             g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT))) {
-            e->verify = g_timeout_add(25u << e->retries, verify, e);
-            e->retries++;
-        } else {
-            g_debug("appmenu4: %s", error->message);
-        }
+        retry(e, verify, error);
         return;
     }
     if (g_getenv("APPMENU4_DEBUG"))
@@ -444,6 +445,9 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
 static void cleanup(gpointer data)
 {
     Export *e = data;
+    g_object_set_data(G_OBJECT(e->pending), KEY, NULL);
+    g_cancellable_cancel(e->pending);
+    g_object_unref(e->pending);
     if (e->verify) g_source_remove(e->verify);
     if (e->idle) g_source_remove(e->idle);
     if (e->watch) g_bus_unwatch_name(e->watch);
@@ -453,12 +457,11 @@ static void cleanup(gpointer data)
     g_signal_handlers_disconnect_by_data(e->bar, e);
     disconnect_models(e);
     g_ptr_array_unref(e->models);
-    g_object_set_data(G_OBJECT(e->server), KEY, NULL);
     g_object_set_data(G_OBJECT(e->window), KEY, NULL);
     gtk_widget_remove_controller(GTK_WIDGET(e->window), e->keys);
-    g_object_unref(e->root);
-    g_object_unref(e->server);
-    g_object_unref(e->bus);
+    g_clear_object(&e->root);
+    g_clear_object(&e->server);
+    g_clear_object(&e->bus);
     g_free(e->path);
     g_free(e);
 }
@@ -483,11 +486,38 @@ static gboolean verify(gpointer data)
     Export *e = data;
     e->verify = 0;
     const char *name = g_dbus_connection_get_unique_name(e->bus);
-    GWeakRef *ref = g_new0(GWeakRef, 1);
-    g_weak_ref_init(ref, e->server);
     g_dbus_connection_call(e->bus, name, e->path, "com.canonical.dbusmenu", "GetLayout",
         g_variant_new("(ii@as)", 0, 0, g_variant_new_strv(NULL, 0)), NULL,
-        G_DBUS_CALL_FLAGS_NONE, 2000, NULL, ready, ref);
+        G_DBUS_CALL_FLAGS_NONE, 2000, e->pending, ready, g_object_ref(e->pending));
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean acquire_bus(gpointer data);
+
+static void connected(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GCancellable) token = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, &error);
+    Export *e = g_object_get_data(G_OBJECT(token), KEY);
+    if (!e) return;
+    if (!bus) {
+        retry(e, acquire_bus, error);
+        return;
+    }
+    e->retries = 0;
+    e->bus = g_steal_pointer(&bus);
+    e->server = dbusmenu_server_new(e->path);
+    g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
+    rebuild(e);
+    e->verify = g_idle_add(verify, e);
+}
+
+static gboolean acquire_bus(gpointer data)
+{
+    Export *e = data;
+    e->verify = 0;
+    g_bus_get(G_BUS_TYPE_SESSION, e->pending, connected, g_object_ref(e->pending));
     return G_SOURCE_REMOVE;
 }
 
@@ -495,25 +525,20 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
 {
     static guint serial;
     if (g_object_get_data(G_OBJECT(window), KEY)) return;
-    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    if (!bus) return;
     Export *e = g_new0(Export, 1);
-    e->bus = bus;
+    e->pending = g_cancellable_new();
+    g_object_set_data(G_OBJECT(e->pending), KEY, e);
     e->bar = bar;
     e->window = window;
     e->path = g_strdup_printf("/org/appmenu/gtk4/window%u", ++serial);
-    e->server = dbusmenu_server_new(e->path);
     e->keys = gtk_event_controller_key_new();
     g_signal_connect(e->keys, "key-pressed", G_CALLBACK(mnemonic), e);
     gtk_widget_add_controller(GTK_WIDGET(window), e->keys);
     e->models = g_ptr_array_new_with_free_func(g_object_unref);
     g_object_set_data(G_OBJECT(window), KEY, e);
-    g_object_set_data(G_OBJECT(e->server), KEY, e);
     g_object_set_data_full(G_OBJECT(bar), KEY, e, cleanup);
     g_signal_connect_swapped(bar, "notify::root", G_CALLBACK(root_changed), e);
     g_signal_connect(window, "unmap", G_CALLBACK(detach), e);
     g_signal_connect(bar, "unmap", G_CALLBACK(detach), e);
-    g_signal_connect_swapped(bar, "notify::menu-model", G_CALLBACK(schedule), e);
-    rebuild(e);
-    e->verify = g_idle_add(verify, e);
+    acquire_bus(e);
 }
