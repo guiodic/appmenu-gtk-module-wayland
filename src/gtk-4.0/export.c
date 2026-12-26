@@ -23,6 +23,7 @@ typedef struct {
     GWeakRef widget;
     char *name;
     GVariant *target;
+    gboolean via_shortcut;
 } Action;
 
 static void free_action(gpointer data, GClosure *closure)
@@ -65,6 +66,8 @@ static void focus_changed(GtkWindow *window, GParamSpec *pspec, DbusmenuMenuitem
     dbusmenu_menuitem_property_set_bool(item, "enabled", edit_target(window, name) != NULL);
 }
 
+static void visibility(Export *e);
+
 static void activate(DbusmenuMenuitem *item, guint time, Action *a)
 {
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->widget);
@@ -72,7 +75,14 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
     if (!e) return;
     GtkWidget *target = !a->target && editing_action(a->name)
         ? edit_target(e->window, a->name) : widget;
-    if (target) gtk_widget_activate_action_variant(target, a->name, a->target);
+    if (!target) return;
+    gboolean via_shortcut = a->via_shortcut;
+    if (!gtk_widget_activate_action_variant(target, a->name, a->target) && via_shortcut &&
+        g_object_get_data(G_OBJECT(widget), KEY) == e) {
+        /* A shortcut can outlive its inserted action group. */
+        e->complete = FALSE;
+        visibility(e);
+    }
 }
 
 static gboolean rebuild(gpointer data);
@@ -112,6 +122,25 @@ static void state_changed(GActionGroup *group, const char *name,
     dbusmenu_menuitem_property_set_int(item, "toggle-state", active);
 }
 
+static gboolean set_shortcut(DbusmenuMenuitem *item, guint key, GdkModifierType mods)
+{
+    const char *name = gdk_keyval_name(key);
+    if (!name) return FALSE;
+    const char *parts[6];
+    int n = 0;
+    if (mods & GDK_CONTROL_MASK) parts[n++] = "Control";
+    if (mods & GDK_ALT_MASK) parts[n++] = "Alt";
+    if (mods & GDK_SHIFT_MASK) parts[n++] = "Shift";
+    if (mods & (GDK_SUPER_MASK | GDK_META_MASK)) parts[n++] = "Super";
+    parts[n++] = name;
+    parts[n] = NULL;
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("aas"));
+    g_variant_builder_add_value(&b, g_variant_new_strv(parts, -1));
+    dbusmenu_menuitem_property_set_variant(item, "shortcut", g_variant_builder_end(&b));
+    return TRUE;
+}
+
 static void shortcut(GtkApplication *app, DbusmenuMenuitem *item, Action *a)
 {
     if (!app) return;
@@ -121,22 +150,36 @@ static void shortcut(GtkApplication *app, DbusmenuMenuitem *item, Action *a)
         guint key;
         GdkModifierType mods;
         if (!gtk_accelerator_parse(accels[i], &key, &mods)) continue;
-        const char *name = gdk_keyval_name(key);
-        if (!name) continue;
-        const char *parts[6];
-        int n = 0;
-        if (mods & GDK_CONTROL_MASK) parts[n++] = "Control";
-        if (mods & GDK_ALT_MASK) parts[n++] = "Alt";
-        if (mods & GDK_SHIFT_MASK) parts[n++] = "Shift";
-        if (mods & (GDK_SUPER_MASK | GDK_META_MASK)) parts[n++] = "Super";
-        parts[n++] = name;
-        parts[n] = NULL;
-        GVariantBuilder b;
-        g_variant_builder_init(&b, G_VARIANT_TYPE("aas"));
-        g_variant_builder_add_value(&b, g_variant_new_strv(parts, -1));
-        dbusmenu_menuitem_property_set_variant(item, "shortcut", g_variant_builder_end(&b));
-        break;
+        if (set_shortcut(item, key, mods)) break;
     }
+}
+
+/* A plain GtkWindow may host a "win" group via gtk_widget_insert_action_group.
+ * GTK has no public getter for it. Look for an equivalent named shortcut
+ * on that window, leaving activation to GTK's normal widget lookup. */
+static gboolean window_shortcut(GtkWindow *window, DbusmenuMenuitem *item, Action *a)
+{
+    if (a->target || !g_str_has_prefix(a->name, "win.") || G_IS_ACTION_GROUP(window))
+        return FALSE;
+    g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(GTK_WIDGET(window));
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); i++) {
+        g_autoptr(GObject) controller = g_list_model_get_item(controllers, i);
+        if (!GTK_IS_SHORTCUT_CONTROLLER(controller)) continue;
+        GListModel *keys = G_LIST_MODEL(controller);
+        for (guint j = 0; j < g_list_model_get_n_items(keys); j++) {
+            g_autoptr(GtkShortcut) key = g_list_model_get_item(keys, j);
+            GtkShortcutAction *action = gtk_shortcut_get_action(key);
+            GtkShortcutTrigger *trigger = gtk_shortcut_get_trigger(key);
+            if (!GTK_IS_NAMED_ACTION(action) || !GTK_IS_KEYVAL_TRIGGER(trigger) ||
+                gtk_shortcut_get_arguments(key) ||
+                g_strcmp0(gtk_named_action_get_action_name(GTK_NAMED_ACTION(action)), a->name))
+                continue;
+            GtkKeyvalTrigger *t = GTK_KEYVAL_TRIGGER(trigger);
+            return set_shortcut(item, gtk_keyval_trigger_get_keyval(t),
+                                gtk_keyval_trigger_get_modifiers(t));
+        }
+    }
+    return FALSE;
 }
 
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
@@ -163,6 +206,10 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
     if (g_str_has_prefix(name, "app."))
         group = gtk_window_get_application(e->window);
     if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
+        if (window_shortcut(e->window, item, a)) {
+            a->via_shortcut = TRUE;
+            return;
+        }
         if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 unresolved %s\n", name);
         e->complete = FALSE;
         return;

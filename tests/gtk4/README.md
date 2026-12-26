@@ -55,3 +55,16 @@ accelerator is exported at build time. Non-themed icons, hidden-when, lazy
 submenu actions and custom widgets are not fully represented.
 Only run with trusted applications on a trusted session bus. Other clients
 on that bus can activate exported menu items.
+
+### Builder regression check
+
+With the module active on Plasma Wayland, run
+`APPMENU4_DEBUG=1 gtk4-demo --run=builder`. Check that the Builder window
+hides its local bar, Save As shows Ctrl+Shift+S and Help → About opens the
+dialog. Some other demo commands intentionally display “not implemented”.
+
+Builder inserts a win group on a plain GtkWindow. GTK exposes no public
+getter for inserted groups. For parameterless win actions the exporter
+recognizes matching named key shortcuts on that window. GTK handles
+activation. This fallback cannot track enabled or toggle state directly.
+If GTK fails to resolve an activation, the local bar is restored.
