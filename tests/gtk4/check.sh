@@ -41,6 +41,7 @@ expect() {
 expect Save icon-name "'document-save'"
 call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
+call Event "$(item "Select All")" clicked '<0>' 0
 expect Grid toggle-type "'checkmark'"
 expect Grid toggle-state 1
 grid_id=$(item Grid)

@@ -48,7 +48,7 @@ Use the private versioned install directory documented in the root README.
 
 The first mapped GtkPopoverMenuBar per window is exported on the session
 bus. Application models without a mapped bar are only logged. GtkMenuButton
-is ignored. Action state tracking covers win. and app. groups. Other prefixes
+is ignored. Action state tracking covers win. and app. groups. Standard text editing actions follow the focused widget. Other prefixes
 use GTK widget action lookup and keep the bar local. Enabled and toggle updates preserve item IDs.
 Structural changes rebuild the tree. The first registered GtkApplication
 accelerator is exported at build time. Non-themed icons, hidden-when, lazy

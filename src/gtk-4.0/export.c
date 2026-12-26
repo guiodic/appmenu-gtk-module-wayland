@@ -34,11 +34,45 @@ static void free_action(gpointer data, GClosure *closure)
     g_free(a);
 }
 
+/* Standard editing actions belong to the focused widget, not the menubar. */
+static gboolean editing_action(const char *name)
+{
+    static const char *const names[] = {
+        "text.undo", "text.redo", "clipboard.cut", "clipboard.copy",
+        "clipboard.paste", "selection.select-all", NULL
+    };
+    return g_strv_contains(names, name);
+}
+
+static GtkWidget *edit_target(GtkWindow *window, const char *name)
+{
+    for (GtkWidget *w = gtk_window_get_focus(window); w; w = gtk_widget_get_parent(w)) {
+        const char *action, *property;
+        GType owner;
+        const GVariantType *parameter;
+        for (guint i = 0; gtk_widget_class_query_action(GTK_WIDGET_GET_CLASS(w), i,
+                 &owner, &action, &parameter, &property); i++) {
+            if (!parameter && g_str_equal(action, name))
+                return gtk_widget_is_sensitive(w) ? w : NULL;
+        }
+    }
+    return NULL;
+}
+
+static void focus_changed(GtkWindow *window, GParamSpec *pspec, DbusmenuMenuitem *item)
+{
+    const char *name = g_object_get_data(G_OBJECT(item), "appmenu4-edit");
+    dbusmenu_menuitem_property_set_bool(item, "enabled", edit_target(window, name) != NULL);
+}
+
 static void activate(DbusmenuMenuitem *item, guint time, Action *a)
 {
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->widget);
-    if (widget && g_object_get_data(G_OBJECT(widget), KEY))
-        gtk_widget_activate_action_variant(widget, a->name, a->target);
+    Export *e = widget ? g_object_get_data(G_OBJECT(widget), KEY) : NULL;
+    if (!e) return;
+    GtkWidget *target = !a->target && editing_action(a->name)
+        ? edit_target(e->window, a->name) : widget;
+    if (target) gtk_widget_activate_action_variant(target, a->name, a->target);
 }
 
 static gboolean rebuild(gpointer data);
@@ -114,12 +148,22 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
     a->target = g_menu_model_get_item_attribute_value(model, index, "target", NULL);
     g_signal_connect_data(item, "item-activated", G_CALLBACK(activate), a, free_action, 0);
 
+    if (!a->target && editing_action(name)) {
+        g_object_set_data_full(G_OBJECT(item), "appmenu4-edit", g_strdup(name), g_free);
+        g_signal_connect_object(e->window, "notify::focus-widget",
+                                G_CALLBACK(focus_changed), item, 0);
+        focus_changed(e->window, NULL, item);
+        shortcut(gtk_window_get_application(e->window), item, a);
+        return;
+    }
+
     gpointer group = NULL;
     if (g_str_has_prefix(name, "win."))
         group = e->window;
     if (g_str_has_prefix(name, "app."))
         group = gtk_window_get_application(e->window);
     if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
+        if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 unresolved %s\n", name);
         e->complete = FALSE;
         return;
     }
@@ -167,6 +211,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         }
         g_autofree char *label = NULL;
         if (!g_menu_model_get_item_attribute(model, i, "label", "s", &label)) {
+            if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 missing label\n");
             e->complete = FALSE;
             continue;
         }
@@ -190,6 +235,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         } else if (g_menu_model_get_item_attribute(model, i, "action", "s", &name)) {
             bind_action(e, item, model, i, name);
         } else {
+            if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 no action %s\n", label);
             e->complete = FALSE;
             dbusmenu_menuitem_property_set_bool(item, "enabled", FALSE);
         }

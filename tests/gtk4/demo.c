@@ -27,8 +27,14 @@ static gboolean update(gpointer data)
 
 static gboolean remap(gpointer data)
 {
-    gtk_widget_set_visible(data, FALSE);
-    gtk_window_present(data);
+    GtkWidget *entry = data;
+    GtkWidget *window = GTK_WIDGET(gtk_widget_get_root(entry));
+    int start, end;
+    g_assert_true(gtk_editable_get_selection_bounds(GTK_EDITABLE(entry), &start, &end));
+    g_assert_cmpint(start, ==, 0);
+    g_assert_cmpint(end, ==, 6);
+    gtk_widget_set_visible(window, FALSE);
+    gtk_window_present(GTK_WINDOW(window));
     return G_SOURCE_REMOVE;
 }
 
@@ -87,6 +93,7 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     icon_item(commands, "Open", "document-open", "win.command::Open");
     icon_item(commands, "Save", "document-save", "win.command::Save");
     icon_item(commands, "Print", "document-print", "win.print");
+    g_menu_append(commands, "Select All", "selection.select-all");
     g_menu_append_submenu(menu, "Commands", G_MENU_MODEL(commands));
 
     g_autoptr(GMenu) view = g_menu_new();
@@ -160,8 +167,11 @@ int main(int argc, char **argv)
     }
     gtk_window_set_hide_on_close(GTK_WINDOW(window), TRUE);
     gtk_window_present(GTK_WINDOW(window));
-    if (dbus)
-        g_timeout_add(2500, remap, window);
+    if (dbus) {
+        gtk_editable_set_text(GTK_EDITABLE(entry), "sample");
+        gtk_editable_set_position(GTK_EDITABLE(entry), -1);
+        g_timeout_add(2500, remap, entry);
+    }
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
     if (interactive)
         g_signal_connect_swapped(window, "hide", G_CALLBACK(g_main_loop_quit), loop);
