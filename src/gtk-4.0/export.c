@@ -13,7 +13,7 @@ typedef struct {
     GDBusConnection *bus;
     char *path;
     GPtrArray *models;
-    guint verify, idle, watch, global;
+    guint verify, retries, idle, watch, global;
     gboolean registrar, hidden, complete;
     struct wl_registry *registry;
     struct org_kde_kwin_appmenu *menu;
@@ -99,10 +99,11 @@ static void observe(Export *e, GObject *obj, const char *signal)
     g_ptr_array_add(e->models, g_object_ref(obj));
 }
 
+/* A window can also be an observed action group. Keep its unmap handler. */
 static void disconnect_models(Export *e)
 {
     for (guint i = 0; i < e->models->len; i++)
-        g_signal_handlers_disconnect_by_data(e->models->pdata[i], e);
+        g_signal_handlers_disconnect_by_func(e->models->pdata[i], schedule, e);
     g_ptr_array_set_size(e->models, 0);
 }
 
@@ -396,6 +397,8 @@ static void vanished(GDBusConnection *bus, const char *name, gpointer data)
     visibility(e);
 }
 
+static gboolean verify(gpointer data);
+
 /* Check that libdbusmenu has registered its object before telling KWin. */
 static void ready(GObject *bus, GAsyncResult *result, gpointer data)
 {
@@ -405,9 +408,22 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
     g_free(ref);
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, &error);
-    if (error) g_debug("appmenu4: %s", error->message);
     Export *e = server ? g_object_get_data(server, KEY) : NULL;
-    if (!e || !reply || e->registry) return;
+    if (!e || e->registry) return;
+    if (!reply) {
+        /* Object registration may still be queued on the main context. */
+        if (e->retries < 4 &&
+            (g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
+             g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT))) {
+            e->verify = g_timeout_add(25u << e->retries, verify, e);
+            e->retries++;
+        } else {
+            g_debug("appmenu4: %s", error->message);
+        }
+        return;
+    }
+    if (g_getenv("APPMENU4_DEBUG"))
+        g_printerr("appmenu4 bus %s %s\n", g_dbus_connection_get_unique_name(e->bus), e->path);
     GdkDisplay *display = gtk_widget_get_display(e->bar);
     if (!GDK_IS_WAYLAND_DISPLAY(display)) return;
     e->registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
@@ -490,7 +506,5 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     g_signal_connect(bar, "unmap", G_CALLBACK(detach), e);
     g_signal_connect_swapped(bar, "notify::menu-model", G_CALLBACK(schedule), e);
     rebuild(e);
-    const char *name = g_dbus_connection_get_unique_name(bus);
-    if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 bus %s %s\n", name, e->path);
     e->verify = g_idle_add(verify, e);
 }

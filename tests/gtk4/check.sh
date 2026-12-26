@@ -4,7 +4,7 @@ log=$(mktemp)
 trap 'cat "$log"; rm -f "$log"' EXIT
 module_dir=${1:-"$PWD/build"}
 demo=${2:-build/demo}
-APPMENU4_DEBUG=1 GTK_PATH="$module_dir${GTK_PATH:+:$GTK_PATH}" APPMENU4_HIDE=1 G_DEBUG=fatal-criticals "$demo" --dbus >"$log" 2>&1 &
+APPMENU4_DISABLE=0 APPMENU4_DEBUG=1 GTK_PATH="$module_dir${GTK_PATH:+:$GTK_PATH}" APPMENU4_HIDE=1 G_DEBUG=fatal-criticals "$demo" --dbus >"$log" 2>&1 &
 pid=$!
 for i in $(seq 1 100); do
     if grep -q '^appmenu4 bus ' "$log"; then break; fi
@@ -64,6 +64,10 @@ done
 old=$path
 path=$(awk "/^appmenu4 bus / {print \$4}" "$log" | tail -1)
 test "$path" != "$old"
+if gdbus call --session -d "$name" -o "$old" -m com.canonical.dbusmenu.GetLayout -- 0 0 '[]' >/dev/null 2>&1; then
+    echo "Old menu still exported after remap" >&2
+    exit 1
+fi
 call GetLayout 0 -1 "[]" | grep -q Added
 wait "$pid"
 grep -q '^demo activated test' "$log"

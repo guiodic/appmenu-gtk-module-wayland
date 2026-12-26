@@ -68,3 +68,13 @@ getter for inserted groups. For parameterless win actions the exporter
 recognizes matching named key shortcuts on that window. GTK handles
 activation. This fallback cannot track enabled or toggle state directly.
 If GTK fails to resolve an activation, the local bar is restored.
+
+### Window lifetime regression
+
+Run `ctest -V -R gtk4-lifecycle` from the CMake build directory with a
+graphical display. CTest creates a private bus for the test registrar.
+Do not start the lifecycle binary directly on your desktop bus.
+The test shares a menu between two windows, changes the model, remaps one
+window and closes twenty more windows with updates pending. On a compositor
+with the KWin appmenu protocol, look for `Automatic hiding active: 1`.
+Other compositors exercise the visible-bar path.

@@ -114,8 +114,8 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
             if (group) gtk_check_button_set_group(GTK_CHECK_BUTTON(button), group);
             else group = GTK_CHECK_BUTTON(button);
         }
-        g_autofree char *detailed = g_action_print_detailed_name(names[i],
-            i >= 2 ? g_variant_new_string(labels[i]) : NULL);
+        g_autoptr(GVariant) target = i >= 2 ? g_variant_new_string(labels[i]) : NULL;
+        g_autofree char *detailed = g_action_print_detailed_name(names[i], target);
         gtk_actionable_set_detailed_action_name(GTK_ACTIONABLE(button), detailed);
         gtk_box_append(GTK_BOX(row), button);
         g_menu_append(i < 2 ? options : sizes, labels[i], detailed);
