@@ -11,7 +11,9 @@ typedef struct {
     DbusmenuMenuitem *root;
     GtkEventController *keys;
     GDBusConnection *bus;
-    GCancellable *pending;
+    GCancellable *pending, *probe;
+    char *owner;
+    guint probe_timer, probe_attempts;
     char *path;
     GPtrArray *models, *edits;
     GObject *edit_watch;
@@ -527,17 +529,73 @@ static void removed(void *data, struct wl_registry *registry, uint32_t id)
 
 static const struct wl_registry_listener listener = {announced, removed};
 
+#define REGISTRAR "com.canonical.AppMenu.Registrar"
+
+static void clear_registrar(Export *e)
+{
+    if (e->probe) {
+        g_object_set_data(G_OBJECT(e->probe), KEY, NULL);
+        g_cancellable_cancel(e->probe);
+        g_clear_object(&e->probe);
+    }
+    if (e->probe_timer) g_source_remove(e->probe_timer);
+    e->probe_timer = e->probe_attempts = 0;
+    g_clear_pointer(&e->owner, g_free);
+    e->registrar = FALSE;
+}
+
+static gboolean probe_registrar(gpointer data);
+
+/* Ownership alone is insufficient. Check the unique owner's API without
+ * assuming that a Wayland surface has an X11 ID. This is a readiness
+ * check, not authentication of other processes on the session bus. */
+static void registrar_ready(GObject *bus, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GCancellable) token = data;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, NULL);
+    Export *e = g_object_get_data(G_OBJECT(token), KEY);
+    if (!e) return;
+    if (reply) {
+        const char *xml;
+        g_variant_get(reply, "(&s)", &xml);
+        g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, NULL);
+        GDBusInterfaceInfo *api = node ? g_dbus_node_info_lookup_interface(node, REGISTRAR) : NULL;
+        if (api && g_dbus_interface_info_lookup_method(api, "GetMenuForWindow")) {
+            e->registrar = TRUE;
+            visibility(e);
+            return;
+        }
+    }
+    /* Plasma registers its service name just before exporting the object. */
+    if (e->probe_attempts < 4)
+        e->probe_timer = g_timeout_add(50u << e->probe_attempts++, probe_registrar, e);
+}
+
+static gboolean probe_registrar(gpointer data)
+{
+    Export *e = data;
+    e->probe_timer = 0;
+    g_dbus_connection_call(e->bus, e->owner, "/com/canonical/AppMenu/Registrar",
+        "org.freedesktop.DBus.Introspectable", "Introspect", NULL, G_VARIANT_TYPE("(s)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, e->probe, registrar_ready, g_object_ref(e->probe));
+    return G_SOURCE_REMOVE;
+}
+
 static void appeared(GDBusConnection *bus, const char *name, const char *owner, gpointer data)
 {
     Export *e = data;
-    e->registrar = TRUE;
+    clear_registrar(e);
+    e->owner = g_strdup(owner);
+    e->probe = g_cancellable_new();
+    g_object_set_data(G_OBJECT(e->probe), KEY, e);
+    probe_registrar(e);
     visibility(e);
 }
 
 static void vanished(GDBusConnection *bus, const char *name, gpointer data)
 {
     Export *e = data;
-    e->registrar = FALSE;
+    clear_registrar(e);
     visibility(e);
 }
 
@@ -572,7 +630,7 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
     if (!GDK_IS_WAYLAND_DISPLAY(display)) return;
     e->registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
     wl_registry_add_listener(e->registry, &listener, e);
-    e->watch = g_bus_watch_name_on_connection(e->bus, "com.canonical.AppMenu.Registrar",
+    e->watch = g_bus_watch_name_on_connection(e->bus, REGISTRAR,
         G_BUS_NAME_WATCHER_FLAGS_NONE, appeared, vanished, e, NULL);
 }
 
@@ -585,6 +643,7 @@ static void cleanup(gpointer data)
     if (e->verify) g_source_remove(e->verify);
     if (e->idle) g_source_remove(e->idle);
     if (e->watch) g_bus_unwatch_name(e->watch);
+    clear_registrar(e);
     if (e->menu) org_kde_kwin_appmenu_release(e->menu);
     if (e->registry) wl_registry_destroy(e->registry);
     g_signal_handlers_disconnect_by_data(e->window, e);

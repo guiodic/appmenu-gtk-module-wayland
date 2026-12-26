@@ -65,7 +65,9 @@ int main(int argc, char **argv)
     if (hiding && !has_appmenu()) return 77;
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
-    guint owner = hiding ? g_bus_own_name_on_connection(g_application_get_dbus_connection(G_APPLICATION(app)),
+    GDBusConnection *bus = g_application_get_dbus_connection(G_APPLICATION(app));
+    guint registration = 0;
+    guint owner = hiding ? g_bus_own_name_on_connection(bus,
         "com.canonical.AppMenu.Registrar", G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,
         NULL, NULL, NULL, NULL) : 0;
     g_autoptr(GSimpleAction) action = g_simple_action_new("test", NULL);
@@ -78,6 +80,19 @@ int main(int argc, char **argv)
     GtkWindow *first, *second;
     GtkWidget *bar = present(app, model, &first);
     present(app, model, &second);
+    if (hiding) {
+        /* Owning the name without the registrar interface must not hide a bar. */
+        drain(180);
+        g_assert_true(gtk_widget_get_visible(bar));
+        g_autoptr(GDBusNodeInfo) api = g_dbus_node_info_new_for_xml(
+            "<node><interface name='com.canonical.AppMenu.Registrar'>"
+            "<method name='GetMenuForWindow'><arg type='u' direction='in'/>"
+            "<arg type='s' direction='out'/><arg type='o' direction='out'/>"
+            "</method></interface></node>", NULL);
+        registration = g_dbus_connection_register_object(bus, "/com/canonical/AppMenu/Registrar",
+            api->interfaces[0], NULL, NULL, NULL, NULL);
+        g_assert_cmpuint(registration, !=, 0);
+    }
     expect_visible(bar, !hiding);
     g_menu_append(sub, "Another", "app.test");
     drain(100);
@@ -117,6 +132,7 @@ int main(int argc, char **argv)
         expect_visible(bar, FALSE);
     }
     if (owner) g_bus_unown_name(owner);
+    if (registration) g_dbus_connection_unregister_object(bus, registration);
     expect_visible(bar, TRUE);
     gtk_window_destroy(first);
     gtk_window_destroy(second);
