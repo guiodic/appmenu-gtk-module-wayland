@@ -204,8 +204,18 @@ GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
 
 The demo menu was reported visible in Material Decoration on Plasma Wayland.
 Only mapped GtkPopoverMenuBar widgets are exported. Hamburger menus are ignored.
-The local bar hides automatically when KWin, the registrar and recognized
-actions are available. Use APPMENU4_HIDE=0 to keep it visible.
+The local bar stays visible for empty command trees, unsupported lazy
+submenus and unresolved actions. Automatic hiding requires a KWin appmenu
+binding and a registrar advertising GetMenuForWindow. Set `APPMENU4_HIDE=0`
+to keep the local bar visible while exporting.
+
+**Session bus access.** Enable this module only on a trusted session bus.
+Clients with permission to call the exported DBusMenu object can read menu
+entries and invoke actions as the application. The registrar check only
+controls local visibility. It does not authenticate the panel or identify
+the caller of each action. Plasma decorations and panel widgets can use
+different D-Bus connections from the registrar. For a sensitive application,
+launch a new process with `APPMENU4_DISABLE=1` to prevent export entirely.
 
 ### Optional Plasma startup for GTK4
 

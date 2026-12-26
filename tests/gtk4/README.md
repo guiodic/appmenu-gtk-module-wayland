@@ -37,7 +37,9 @@ To try an application, start a fresh process with the same GTK_PATH prefix.
 Keep GTK_IM_MODULE unchanged. APPMENU4_DEBUG=1 enables diagnostic logs. Use G_MESSAGES_DEBUG=all to look for
 "appmenu4 published" indicating the KWin request was sent. The local bar hides automatically.
 Hiding requires successful local GetLayout, a KWin appmenu binding,
-a running com.canonical.AppMenu.Registrar and recognized menu actions.
+an introspectable com.canonical.AppMenu.Registrar with GetMenuForWindow,
+and at least one command. A name owner alone is insufficient. Unsupported
+submenu-action entries and unresolved commands keep the local bar visible.
 KWin gives no acknowledgement that a panel displayed the menu. Set
 APPMENU4_HIDE=0 to keep the bar. No global installation is needed.
 
@@ -48,10 +50,15 @@ Use the private versioned install directory documented in the root README.
 
 The first mapped GtkPopoverMenuBar per window is exported on the session
 bus. Application models without a mapped bar are only logged. GtkMenuButton
-is ignored. Action state tracking covers win. and app. groups. Standard text editing actions follow the focused widget. For a late widget action group the module observes the sensitivity of a
+is ignored. Action state tracking covers win. and app. groups. Standard
+editing actions follow the focused widget. GtkTextView exposes undo/redo
+availability via its buffer. Single-line GtkText fields expose whether undo
+is enabled but keep the actual history private.
+
+For a late widget action group the module observes the sensitivity of a
 unique plain menu command with the same label. It still activates the original
 action by name. Ambiguous or parameterized unresolved actions keep the local
-bar visible. Enabled and toggle updates preserve item IDs.
+bar visible. Standard action enabled and toggle updates preserve item IDs.
 Structural changes rebuild the tree. The first registered GtkApplication
 accelerator is exported at build time. Non-themed icons, hidden-when, lazy
 submenu actions and custom widgets are not fully represented.
