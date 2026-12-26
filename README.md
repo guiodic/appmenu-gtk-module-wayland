@@ -199,7 +199,7 @@ cmake -S . -B build4 -DBUILD_GTK3=OFF -DBUILD_GTK4=ON -DBUILD_TESTS=ON
 cmake --build build4
 GDK_BACKEND=wayland ctest --test-dir build4 --output-on-failure
 GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
-    ./build4/gtk4/appmenu4-demo --interactive
+    ./build4/gtk4/appmenu4-demo
 ```
 
 The demo menu was reported visible in Material Decoration on Plasma Wayland.

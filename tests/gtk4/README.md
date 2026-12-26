@@ -11,10 +11,11 @@ In a graphical session run
 make
 GDK_BACKEND=wayland make check
 GDK_BACKEND=wayland make check-dbus
-GTK_PATH="$PWD/build${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland ./build/demo --interactive
+GTK_PATH="$PWD/build${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland ./build/demo
 ```
 
-The interactive demo stays open until closed. Try these checks in the
+With no arguments or --interactive the demo stays open until closed.
+Use --smoke for the 400 ms test without a text entry. Try these checks in the
 local menu and the global menu.
 
 * Commands → New, Open and Save update the status line. Print is disabled.

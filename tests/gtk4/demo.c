@@ -121,7 +121,15 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
 
 int main(int argc, char **argv)
 {
-    gboolean interactive = argc > 1 && g_str_equal(argv[1], "--interactive");
+    const char *mode = argc > 1 ? argv[1] : "--interactive";
+    gboolean smoke = g_str_equal(mode, "--smoke");
+    gboolean dbus = g_str_equal(mode, "--dbus");
+    gboolean check_input = g_str_equal(mode, "--check-input");
+    gboolean interactive = g_str_equal(mode, "--interactive");
+    if (argc > 2 || !(interactive || smoke || dbus || check_input)) {
+        g_printerr("Usage: %s [--interactive|--smoke|--dbus|--check-input]\n", argv[0]);
+        return 2;
+    }
     gtk_init();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     if (!g_application_register(G_APPLICATION(app), NULL, NULL)) return 1;
@@ -145,25 +153,24 @@ int main(int argc, char **argv)
     g_object_unref(menu);
     gtk_box_append(GTK_BOX(box), button);
     GtkWidget *entry = NULL;
-    if (argc > 1) {
+    if (!smoke) {
         entry = gtk_entry_new();
         gtk_box_append(GTK_BOX(box), entry);
         gtk_widget_grab_focus(entry);
     }
     gtk_window_set_hide_on_close(GTK_WINDOW(window), TRUE);
     gtk_window_present(GTK_WINDOW(window));
-    if (argc > 1 && g_str_equal(argv[1], "--dbus"))
+    if (dbus)
         g_timeout_add(2500, remap, window);
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
-    guint timeout = entry ? 5000 : 400;
     if (interactive)
         g_signal_connect_swapped(window, "hide", G_CALLBACK(g_main_loop_quit), loop);
     else
-        g_timeout_add(timeout, finish, loop);
+        g_timeout_add(smoke ? 400 : 5000, finish, loop);
     g_main_loop_run(loop);
     g_signal_handlers_disconnect_by_data(window, loop);
     g_main_loop_unref(loop);
-    if (entry && g_str_equal(argv[1], "--check-input"))
+    if (check_input)
         g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "Ciao42");
     gtk_window_destroy(GTK_WINDOW(window));
 }

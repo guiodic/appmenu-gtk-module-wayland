@@ -12,7 +12,7 @@ build/demo: demo.c
 
 .PHONY: check
 check: all
-	@log=$$(APPMENU4_DEBUG=1 GTK_PATH="$(CURDIR)/build$${GTK_PATH:+:$$GTK_PATH}" build/demo 2>&1) && \
+	@log=$$(APPMENU4_DEBUG=1 GTK_PATH="$(CURDIR)/build$${GTK_PATH:+:$$GTK_PATH}" build/demo --smoke 2>&1) && \
 	printf '%s\n' "$$log" && \
 	test "$$(echo "$$log" | grep -c '^appmenu4 loaded')" = 1 && \
 	test "$$(echo "$$log" | grep -c '^appmenu4 window=')" = 1 && \
