@@ -94,6 +94,8 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     icon_item(commands, "Open", "document-open", "win.command::Open");
     icon_item(commands, "Save", "document-save", "win.command::Save");
     icon_item(commands, "Print", "document-print", "win.print");
+    g_menu_append(commands, "Copy", "clipboard.copy");
+    g_menu_append(commands, "Cut", "clipboard.cut");
     g_menu_append(commands, "Select All", "selection.select-all");
     g_menu_append_submenu(menu, "Commands", G_MENU_MODEL(commands));
 
