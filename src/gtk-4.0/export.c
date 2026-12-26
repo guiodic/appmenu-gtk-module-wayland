@@ -8,6 +8,8 @@ typedef struct {
     GtkWidget *bar;
     GtkWindow *window;
     DbusmenuServer *server;
+    DbusmenuMenuitem *root;
+    GtkEventController *keys;
     GDBusConnection *bus;
     char *path;
     GPtrArray *models;
@@ -60,6 +62,49 @@ static void disconnect_models(Export *e)
     g_ptr_array_set_size(e->models, 0);
 }
 
+static void enabled_changed(GActionGroup *group, const char *name,
+                            gboolean enabled, DbusmenuMenuitem *item)
+{
+    dbusmenu_menuitem_property_set_bool(item, "enabled", enabled);
+}
+
+static void state_changed(GActionGroup *group, const char *name,
+                          GVariant *state, DbusmenuMenuitem *item)
+{
+    GVariant *target = g_object_get_data(G_OBJECT(item), "appmenu4-target");
+    if (!target && !g_variant_is_of_type(state, G_VARIANT_TYPE_BOOLEAN)) return;
+    gboolean active = target ? g_variant_equal(state, target) : g_variant_get_boolean(state);
+    dbusmenu_menuitem_property_set(item, "toggle-type", target ? "radio" : "checkmark");
+    dbusmenu_menuitem_property_set_int(item, "toggle-state", active);
+}
+
+static void shortcut(GtkApplication *app, DbusmenuMenuitem *item, Action *a)
+{
+    if (!app) return;
+    g_autofree char *detail = g_action_print_detailed_name(a->name, a->target);
+    g_auto(GStrv) accels = gtk_application_get_accels_for_action(app, detail);
+    for (int i = 0; accels && accels[i]; i++) {
+        guint key;
+        GdkModifierType mods;
+        if (!gtk_accelerator_parse(accels[i], &key, &mods)) continue;
+        const char *name = gdk_keyval_name(key);
+        if (!name) continue;
+        const char *parts[6];
+        int n = 0;
+        if (mods & GDK_CONTROL_MASK) parts[n++] = "Control";
+        if (mods & GDK_ALT_MASK) parts[n++] = "Alt";
+        if (mods & GDK_SHIFT_MASK) parts[n++] = "Shift";
+        if (mods & (GDK_SUPER_MASK | GDK_META_MASK)) parts[n++] = "Super";
+        parts[n++] = name;
+        parts[n] = NULL;
+        GVariantBuilder b;
+        g_variant_builder_init(&b, G_VARIANT_TYPE("aas"));
+        g_variant_builder_add_value(&b, g_variant_new_strv(parts, -1));
+        dbusmenu_menuitem_property_set_variant(item, "shortcut", g_variant_builder_end(&b));
+        break;
+    }
+}
+
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
                         int index, char *name)
 {
@@ -78,14 +123,19 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         e->complete = FALSE;
         return;
     }
-    dbusmenu_menuitem_property_set_bool(item, "enabled",
-        g_action_group_get_action_enabled(group, name + 4));
-    g_autoptr(GVariant) state = g_action_group_get_action_state(group, name + 4);
-    if (state && (a->target || g_variant_is_of_type(state, G_VARIANT_TYPE_BOOLEAN))) {
-        gboolean active = a->target ? g_variant_equal(state, a->target)
-                                    : g_variant_get_boolean(state);
-        dbusmenu_menuitem_property_set(item, "toggle-type", a->target ? "radio" : "checkmark");
-        dbusmenu_menuitem_property_set_int(item, "toggle-state", active);
+    shortcut(gtk_window_get_application(e->window), item, a);
+    const char *key = name + 4;
+    g_autofree char *enabled = g_strconcat("action-enabled-changed::", key, NULL);
+    g_signal_connect_object(group, enabled, G_CALLBACK(enabled_changed), item, 0);
+    enabled_changed(group, key, g_action_group_get_action_enabled(group, key), item);
+    g_autoptr(GVariant) state = g_action_group_get_action_state(group, key);
+    if (state) {
+        if (a->target)
+            g_object_set_data_full(G_OBJECT(item), "appmenu4-target",
+                                   g_variant_ref(a->target), (GDestroyNotify)g_variant_unref);
+        g_autofree char *changed = g_strconcat("action-state-changed::", key, NULL);
+        g_signal_connect_object(group, changed, G_CALLBACK(state_changed), item, 0);
+        state_changed(group, key, state, item);
     }
 }
 
@@ -148,12 +198,39 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
     }
 }
 
+/* GTK handles mnemonics itself while the local bar is visible. */
+static gboolean mnemonic(GtkEventControllerKey *keys, guint key, guint code,
+                         GdkModifierType state, Export *e)
+{
+    if (!e->hidden || (state & gtk_accelerator_get_default_mod_mask()) != GDK_ALT_MASK)
+        return FALSE;
+    gunichar pressed = g_unichar_tolower(gdk_keyval_to_unicode(key));
+    if (!pressed) return FALSE;
+    for (GList *l = dbusmenu_menuitem_get_children(e->root); l; l = l->next) {
+        const char *label = dbusmenu_menuitem_property_get(l->data, "label");
+        if (!label) continue;
+        for (const char *p = label; *p; p = g_utf8_next_char(p)) {
+            if (*p != '_' || !p[1]) continue;
+            if (*++p == '_') continue;
+            if (g_unichar_tolower(g_utf8_get_char(p)) == pressed) {
+                guint32 time = gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(keys));
+                dbusmenu_menuitem_show_to_user(l->data, time);
+                return TRUE;
+            }
+            break;
+        }
+    }
+    return FALSE;
+}
+
 static void visibility(Export *e)
 {
     gboolean hide = e->menu && e->registrar && e->complete &&
-                    g_strcmp0(g_getenv("APPMENU4_HIDE"), "1") == 0;
+                    g_strcmp0(g_getenv("APPMENU4_HIDE"), "0") != 0;
     if (hide != e->hidden) {
         e->hidden = hide;
+        if (g_getenv("APPMENU4_DEBUG"))
+            g_printerr("appmenu4 local %s\n", hide ? "hidden" : "visible");
         gtk_widget_set_visible(e->bar, !hide);
     }
 }
@@ -166,8 +243,6 @@ static gboolean rebuild(gpointer data)
     gpointer groups[] = {e->window, gtk_window_get_application(e->window)};
     for (guint i = 0; i < G_N_ELEMENTS(groups); i++) {
         if (!G_IS_ACTION_GROUP(groups[i])) continue;
-        observe(e, groups[i], "action-enabled-changed");
-        observe(e, groups[i], "action-state-changed");
         observe(e, groups[i], "action-added");
         observe(e, groups[i], "action-removed");
     }
@@ -176,7 +251,8 @@ static gboolean rebuild(gpointer data)
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
     if (model) append_model(e, root, model, 0);
     dbusmenu_server_set_root(e->server, root);
-    g_object_unref(root);
+    g_clear_object(&e->root);
+    e->root = root;
     visibility(e);
     return G_SOURCE_REMOVE;
 }
@@ -261,6 +337,8 @@ static void cleanup(gpointer data)
     g_ptr_array_unref(e->models);
     g_object_set_data(G_OBJECT(e->server), KEY, NULL);
     g_object_set_data(G_OBJECT(e->window), KEY, NULL);
+    gtk_widget_remove_controller(GTK_WIDGET(e->window), e->keys);
+    g_object_unref(e->root);
     g_object_unref(e->server);
     g_object_unref(e->bus);
     g_free(e->path);
@@ -307,6 +385,9 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     e->window = window;
     e->path = g_strdup_printf("/org/appmenu/gtk4/window%u", ++serial);
     e->server = dbusmenu_server_new(e->path);
+    e->keys = gtk_event_controller_key_new();
+    g_signal_connect(e->keys, "key-pressed", G_CALLBACK(mnemonic), e);
+    gtk_widget_add_controller(GTK_WIDGET(window), e->keys);
     e->models = g_ptr_array_new_with_free_func(g_object_unref);
     g_object_set_data(G_OBJECT(window), KEY, e);
     g_object_set_data(G_OBJECT(e->server), KEY, e);
@@ -317,6 +398,6 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     g_signal_connect_swapped(bar, "notify::menu-model", G_CALLBACK(schedule), e);
     rebuild(e);
     const char *name = g_dbus_connection_get_unique_name(bus);
-    g_printerr("appmenu4 bus %s %s\n", name, e->path);
+    if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 bus %s %s\n", name, e->path);
     e->verify = g_idle_add(verify, e);
 }

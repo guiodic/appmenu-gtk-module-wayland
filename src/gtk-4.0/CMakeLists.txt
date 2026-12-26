@@ -9,7 +9,19 @@ set_target_properties(appmenu4 PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/immodules")
 set(GTK4_MODULE_ROOT "${CMAKE_INSTALL_LIBDIR}/appmenu-gtk4" CACHE STRING
     "Private GTK_PATH directory for GTK4")
-install(TARGETS appmenu4 LIBRARY DESTINATION "${GTK4_MODULE_ROOT}/immodules")
+pkg_get_variable(gtk4_abi gtk4 gtk_binary_version)
+if(NOT gtk4_abi)
+    message(FATAL_ERROR "Missing GTK4 binary version")
+endif()
+install(TARGETS appmenu4 LIBRARY DESTINATION "${GTK4_MODULE_ROOT}/${gtk4_abi}/immodules")
+get_filename_component(gtk4_root "${GTK4_MODULE_ROOT}" ABSOLUTE BASE_DIR "${CMAKE_INSTALL_PREFIX}")
+string(REPLACE "'" "'\"'\"'" gtk4_root "${gtk4_root}")
+configure_file(appmenu-gtk4.sh.in appmenu-gtk4.sh @ONLY)
+option(GTK4_PLASMA_ENV "Install the Plasma Wayland startup script" OFF)
+if(GTK4_PLASMA_ENV)
+    set(GTK4_PLASMA_ENV_DIR "/etc/xdg/plasma-workspace/env" CACHE STRING "Plasma startup directory")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/appmenu-gtk4.sh" DESTINATION "${GTK4_PLASMA_ENV_DIR}")
+endif()
 
 if(BUILD_TESTS)
     set(test_dir "${PROJECT_SOURCE_DIR}/tests/gtk4")
@@ -19,4 +31,14 @@ if(BUILD_TESTS)
     add_test(NAME gtk4-dbus COMMAND "${GTK4_DBUS_RUN_SESSION}" -- sh
         "${test_dir}/check.sh" "${CMAKE_CURRENT_BINARY_DIR}" $<TARGET_FILE:appmenu4-demo>)
     set_tests_properties(gtk4-dbus PROPERTIES TIMEOUT 20)
+endif()
+
+if(BUILD_TESTS)
+    # Exercise the generated startup script without requiring an installation.
+    set(gtk4_root "${CMAKE_CURRENT_BINARY_DIR}/session-test")
+    file(MAKE_DIRECTORY "${gtk4_root}/${gtk4_abi}/immodules")
+    file(TOUCH "${gtk4_root}/${gtk4_abi}/immodules/libappmenu4.so")
+    configure_file(appmenu-gtk4.sh.in session-test/env.sh @ONLY)
+    add_test(NAME gtk4-session COMMAND sh "${test_dir}/session.sh"
+        "${gtk4_root}/env.sh" "${gtk4_root}")
 endif()

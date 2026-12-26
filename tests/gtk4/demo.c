@@ -125,6 +125,8 @@ int main(int argc, char **argv)
     gtk_init();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     if (!g_application_register(G_APPLICATION(app), NULL, NULL)) return 1;
+    const char *save_keys[] = {"<Control>s", NULL};
+    gtk_application_set_accels_for_action(app, "win.command::Save", save_keys);
     GtkWidget *window = gtk_application_window_new(app);
     g_autoptr(GSimpleAction) action = g_simple_action_new("example", G_VARIANT_TYPE_STRING);
 
@@ -132,7 +134,7 @@ int main(int argc, char **argv)
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_window_set_child(GTK_WINDOW(window), box);
     gtk_window_set_title(GTK_WINDOW(window), "Appmenu4Demo");
-    GMenu *menu = make_menu("File");
+    GMenu *menu = make_menu("_File");
     g_signal_connect_object(action, "activate", G_CALLBACK(example), menu, 0);
     gtk_box_append(GTK_BOX(box), gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(menu)));
     add_controls(window, box, menu);

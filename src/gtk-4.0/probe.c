@@ -3,7 +3,7 @@ void export_bar(GtkWindow *window, GtkWidget *bar);
 
 static void report(const char *source, GtkWindow *window, GMenuModel *model)
 {
-    if (model)
+    if (model && g_getenv("APPMENU4_DEBUG"))
         g_printerr("appmenu4 %s window=%p model=%p items=%d\n",
                    source, (void *)window, (void *)model,
                    g_menu_model_get_n_items(model));
@@ -16,7 +16,7 @@ static gboolean mapped(GSignalInvocationHint *hint, guint n,
     if (GTK_IS_WINDOW(widget)) {
         GtkWindow *window = GTK_WINDOW(widget);
         GtkApplication *app = gtk_window_get_application(window);
-        g_printerr("appmenu4 window=%p\n", (void *)window);
+        if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 window=%p\n", (void *)window);
         if (app)
             report("application", window, gtk_application_get_menubar(app));
     } else if (GTK_IS_POPOVER_MENU_BAR(widget)) {
@@ -31,6 +31,7 @@ static gboolean mapped(GSignalInvocationHint *hint, guint n,
 
 G_MODULE_EXPORT void g_io_module_load(GIOModule *module)
 {
+    if (g_strcmp0(g_getenv("APPMENU4_DISABLE"), "1") == 0) return;
     static gsize initialized;
     if (g_once_init_enter(&initialized)) {
         /* GIO releases its scan reference. Keep the hook's code alive. */
@@ -39,7 +40,7 @@ G_MODULE_EXPORT void g_io_module_load(GIOModule *module)
         g_signal_add_emission_hook(g_signal_lookup("map", GTK_TYPE_WIDGET),
                                    0, mapped, NULL, NULL);
         g_type_class_unref(klass);
-        g_printerr("appmenu4 loaded\n");
+        if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 loaded\n");
         g_once_init_leave(&initialized, 1);
     }
 }

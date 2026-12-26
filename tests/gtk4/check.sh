@@ -4,7 +4,7 @@ log=$(mktemp)
 trap 'cat "$log"; rm -f "$log"' EXIT
 module_dir=${1:-"$PWD/build"}
 demo=${2:-build/demo}
-GTK_PATH="$module_dir${GTK_PATH:+:$GTK_PATH}" APPMENU4_HIDE=1 G_DEBUG=fatal-criticals "$demo" --dbus >"$log" 2>&1 &
+APPMENU4_DEBUG=1 GTK_PATH="$module_dir${GTK_PATH:+:$GTK_PATH}" APPMENU4_HIDE=1 G_DEBUG=fatal-criticals "$demo" --dbus >"$log" 2>&1 &
 pid=$!
 for i in $(seq 1 100); do
     if grep -q '^appmenu4 bus ' "$log"; then break; fi
@@ -20,9 +20,9 @@ call() {
 }
 layout=$(call GetLayout 0 -1 '[]')
 echo "$layout"
-echo "$layout" | grep -q "'File'"
+echo "$layout" | grep -q "'_File'"
 if echo "$layout" | grep -q Ignored; then exit 1; fi
-# The exporter may allocate new IDs after every state change.
+# State changes must preserve IDs until a structural edit.
 item() {
     echo "$layout" | sed -n "s/.*<(\\([0-9]*\\), {[^}]*'label': <'$1'>.*/\\1/p"
 }
@@ -39,11 +39,14 @@ expect() {
     exit 1
 }
 expect Save icon-name "'document-save'"
+call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
 expect Grid toggle-type "'checkmark'"
 expect Grid toggle-state 1
+grid_id=$(item Grid)
 call Event "$(item Grid)" clicked '<0>' 0
 expect Grid toggle-state 0
+test "$(item Grid)" = "$grid_id"
 expect Medium toggle-state 1
 expect Large toggle-type "'radio'"
 call Event "$(item Large)" clicked '<0>' 0

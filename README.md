@@ -203,10 +203,27 @@ GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
 ```
 
 The demo menu was reported visible in Material Decoration on Plasma Wayland.
-To try hiding the local bar, add APPMENU4_HIDE=1 to the demo command.
 Only mapped GtkPopoverMenuBar widgets are exported. Hamburger menus are ignored.
+The local bar hides automatically when KWin, the registrar and recognized
+actions are available. Use APPMENU4_HIDE=0 to keep it visible.
 
-Optional installation uses a private directory under the library directory.
-Set GTK4_MODULE_ROOT at configure time to override the default location.
-Use its absolute path as GTK_PATH for individual GTK4 applications only.
-No session environment changes are installed by the GTK4 target.
+### Optional Plasma startup for GTK4
+
+To enable the module for your own Plasma Wayland sessions, use a fresh build
+directory and configure the prefix before building.
+
+```sh
+cmake -S . -B build4-user -DBUILD_GTK3=OFF -DBUILD_GTK4=ON \
+    -DCMAKE_INSTALL_PREFIX="$HOME/.local" -DGTK4_PLASMA_ENV=ON \
+    -DGTK4_PLASMA_ENV_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/plasma-workspace/env"
+cmake --build build4-user
+cmake --install build4-user
+```
+
+Sign out and back in. To undo, move appmenu-gtk4.sh out of that env directory
+and sign in again. For one application use APPMENU4_DISABLE=1.
+The script adds a private GTK_PATH root containing only the GTK4 ABI directory.
+It preserves GTK_IM_MODULE, GTK_MODULES and existing GTK_PATH entries.
+Do not generate giomodule.cache in the private directory.
+For system packages use a root-owned prefix and the default system env
+directory. GTK4_PLASMA_ENV defaults to OFF. The GTK3 session script is separate.
