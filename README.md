@@ -187,3 +187,26 @@ The CMake `settings` test uses the compiled build schema and an isolated memory
 backend to check blacklist/whitelist precedence, live inner-menu changes and
 X11 startup with Wayland disabled. Native Wayland startup should additionally
 be checked in a Wayland session with `run-on-wayland` both enabled and disabled.
+
+### Experimental GTK4 support (CMake)
+
+GTK3 stays enabled by default. To build just the GTK4 module and demo,
+install the dependencies in [the GTK4 notes](tests/gtk4/README.md) and run
+the following from the repository root in a Wayland session.
+
+```sh
+cmake -S . -B build4 -DBUILD_GTK3=OFF -DBUILD_GTK4=ON -DBUILD_TESTS=ON
+cmake --build build4
+GDK_BACKEND=wayland ctest --test-dir build4 --output-on-failure
+GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
+    ./build4/gtk4/appmenu4-demo --interactive
+```
+
+The demo menu was reported visible in Material Decoration on Plasma Wayland.
+To try hiding the local bar, add APPMENU4_HIDE=1 to the demo command.
+Only mapped GtkPopoverMenuBar widgets are exported. Hamburger menus are ignored.
+
+Optional installation uses a private directory under the library directory.
+Set GTK4_MODULE_ROOT at configure time to override the default location.
+Use its absolute path as GTK_PATH for individual GTK4 applications only.
+No session environment changes are installed by the GTK4 target.

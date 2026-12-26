@@ -1,0 +1,45 @@
+# Experimental GTK4 global menu for Plasma Wayland
+
+Build in this directory with make, pkg-config, a C compiler and development
+files for gtk4 (Wayland enabled), wayland-client and dbusmenu-glib-0.4.
+On Debian these are build-essential, pkg-config, libgtk-4-dev, libwayland-dev
+and libdbusmenu-glib-dev. Keep the repository layout including src/gtk-4.0 and wayland/generated.
+
+In a graphical session run
+
+```sh
+make
+GDK_BACKEND=wayland make check
+GDK_BACKEND=wayland make check-dbus
+GTK_PATH="$PWD/build${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland ./build/demo --interactive
+```
+
+The interactive demo stays open for 60 seconds. Try File → Example.
+The action prints its target, disables itself and adds Edit.
+For a keyboard test run the demo with --check-input and type Ciao42 within
+five seconds. check-dbus uses dbus-run-session and gdbus to verify layout,
+activation, enabled state, model changes and re-export on remap.
+Its isolated bus cannot test the actual Plasma panel.
+
+To try an application, start a fresh process with the same GTK_PATH prefix.
+Keep GTK_IM_MODULE unchanged. Use G_MESSAGES_DEBUG=all to look for
+"appmenu4 published" indicating the KWin request was sent. Check the
+panel first. To try hiding the local bar add APPMENU4_HIDE=1 to the command.
+Hiding requires successful local GetLayout, a KWin appmenu binding,
+a running com.canonical.AppMenu.Registrar and recognized menu actions.
+KWin gives no acknowledgement that a panel displayed the menu. Omit
+APPMENU4_HIDE to keep the bar. No global installation is needed.
+
+GTK 4.18.6 scans immodules during initialization. In a private directory
+without giomodule.cache, GIO loads the module to discover extensions.
+It registers no IM and pins itself for the lifetime of the map hook.
+Do not install globally or generate a cache here.
+
+The first mapped GtkPopoverMenuBar per window is exported on the session
+bus. Application models without a mapped bar are only logged. GtkMenuButton
+is ignored. Action state tracking covers win. and app. groups. Other prefixes
+use GTK widget action lookup and keep the bar local. Model changes rebuild
+the tree and can change item IDs. Icons, shortcuts, hidden-when, lazy
+submenu actions and custom widgets are not fully represented.
+Only run with trusted applications on a trusted session bus. Other clients
+on that bus can activate exported menu items.
