@@ -15,6 +15,7 @@ typedef struct {
     GPtrArray *models;
     guint verify, retries, idle, watch, global;
     gboolean registrar, hidden, complete;
+    guint commands;
     struct wl_registry *registry;
     struct org_kde_kwin_appmenu *menu;
 } Export;
@@ -278,9 +279,15 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, "submenu");
         char *name = NULL;
         if (sub) {
+            /* GTK drives submenu-action on open/close. Until DBusMenu does the
+             * same, keep the local menu accessible even with static siblings. */
+            g_autoptr(GVariant) lazy = g_menu_model_get_item_attribute_value(
+                model, i, "submenu-action", NULL);
+            if (lazy) e->complete = FALSE;
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
             append_model(e, item, sub, depth + 1);
         } else if (g_menu_model_get_item_attribute(model, i, "action", "s", &name)) {
+            e->commands++;
             bind_action(e, item, model, i, name);
         } else {
             if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 no action %s\n", label);
@@ -341,9 +348,11 @@ static gboolean rebuild(gpointer data)
         observe(e, groups[i], "action-removed");
     }
     GMenuModel *model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(e->bar));
-    e->complete = model && g_menu_model_get_n_items(model);
+    e->commands = 0;
+    e->complete = TRUE;
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
     if (model) append_model(e, root, model, 0);
+    if (!e->commands) e->complete = FALSE;
     dbusmenu_server_set_root(e->server, root);
     g_clear_object(&e->root);
     e->root = root;

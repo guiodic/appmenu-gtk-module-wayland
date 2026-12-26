@@ -89,6 +89,23 @@ int main(int argc, char **argv)
     drain(150);
     g_assert_nonnull(g_object_get_data(G_OBJECT(first), "appmenu4-export"));
     expect_visible(bar, !hiding);
+    if (hiding) {
+        g_menu_remove_all(sub);
+        expect_visible(bar, TRUE);
+        g_menu_append(sub, "Test", "app.test");
+        expect_visible(bar, FALSE);
+        g_autoptr(GSimpleAction) lazy = g_simple_action_new_stateful(
+            "lazy", NULL, g_variant_new_boolean(FALSE));
+        g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(lazy));
+        g_autoptr(GMenu) empty = g_menu_new();
+        g_autoptr(GMenuItem) item = g_menu_item_new_submenu("Lazy", G_MENU_MODEL(empty));
+        g_menu_item_set_attribute(item, "submenu-action", "s", "app.lazy");
+        g_menu_append_item(model, item);
+        expect_visible(bar, TRUE);
+        g_menu_remove(model, 1);
+        g_menu_append(sub, "Another", "app.test");
+        expect_visible(bar, FALSE);
+    }
     if (owner) g_bus_unown_name(owner);
     expect_visible(bar, TRUE);
     gtk_window_destroy(first);
