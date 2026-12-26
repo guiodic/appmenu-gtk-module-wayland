@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 log=$(mktemp)
-trap 'cat "$log"; rm -f "$log"' EXIT
+trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || :; fi; cat "$log"; rm -f "$log"' EXIT
 module_dir=${1:-"$PWD/build"}
 demo=${2:-build/demo}
 APPMENU4_DISABLE=0 APPMENU4_DEBUG=1 GTK_PATH="$module_dir${GTK_PATH:+:$GTK_PATH}" APPMENU4_HIDE=1 G_DEBUG=fatal-criticals "$demo" --dbus >"$log" 2>&1 &
@@ -55,8 +55,9 @@ expect Large toggle-state 1
 expect Medium toggle-state 0
 call Event "$(item Example)" clicked '<0>' 0
 expect Example enabled false
-sleep .3
-call GetLayout 0 -1 "[]" | grep -q Added
+expect Added enabled false
+# The demo checks the selection before remapping. CTest is the watchdog.
+kill -USR1 "$pid"
 for i in $(seq 1 70); do
     if [ "$(grep -c "^appmenu4 bus " "$log")" -ge 2 ]; then break; fi
     sleep .05
@@ -69,5 +70,7 @@ if gdbus call --session -d "$name" -o "$old" -m com.canonical.dbusmenu.GetLayout
     exit 1
 fi
 call GetLayout 0 -1 "[]" | grep -q Added
+kill -USR2 "$pid"
 wait "$pid"
+pid=
 grep -q '^demo activated test' "$log"

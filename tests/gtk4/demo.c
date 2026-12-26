@@ -1,4 +1,5 @@
 #include <gtk/gtk.h>
+#include <glib-unix.h>
 
 static gboolean finish(gpointer data)
 {
@@ -170,11 +171,13 @@ int main(int argc, char **argv)
     if (dbus) {
         gtk_editable_set_text(GTK_EDITABLE(entry), "sample");
         gtk_editable_set_position(GTK_EDITABLE(entry), -1);
-        g_timeout_add(2500, remap, entry);
+        g_unix_signal_add(SIGUSR1, remap, entry);
     }
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
     if (interactive)
         g_signal_connect_swapped(window, "hide", G_CALLBACK(g_main_loop_quit), loop);
+    else if (dbus)
+        g_unix_signal_add(SIGUSR2, finish, loop);
     else
         g_timeout_add(smoke ? 400 : 5000, finish, loop);
     g_main_loop_run(loop);
