@@ -64,12 +64,35 @@ call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
 absent Optional
 absent "Run Tool"
+absent Snap
+absent Green
 absent "Copy Selection"
 if call GetLayout "$(item Commands)" -1 '[]' | grep -q separator; then exit 1; fi
 call Event "$(item "Toggle Tools")" clicked '<0>' 0
 expect Optional enabled false
 expect "Run Tool" enabled true
 expect "Tool Shortcut" enabled true
+tool_layout=$(call GetLayout "$(item "Run Tool")" 0 "[]")
+if echo "$tool_layout" | grep -q toggle-type; then exit 1; fi
+expect Snap toggle-type "'checkmark'"
+expect Snap toggle-state 0
+expect Blue toggle-type "'radio'"
+expect Green toggle-type "'radio'"
+expect Blue toggle-state 1
+expect Green toggle-state 0
+snap=$(item Snap)
+green=$(item Green)
+call Event "$snap" clicked '<0>' 0
+expect Snap toggle-state 1
+call Event "$green" clicked '<0>' 0
+expect Green toggle-state 1
+expect Blue toggle-state 0
+call Event "$(item "Reset Tools")" clicked '<0>' 0
+expect Snap toggle-state 0
+expect Blue toggle-state 1
+expect Green toggle-state 0
+test "$(item Snap)" = "$snap"
+test "$(item Green)" = "$green"
 call Event "$(item "Run Tool")" clicked '<0>' 0
 expect "Run Tool" enabled false
 absent "Tool Shortcut"
@@ -78,6 +101,8 @@ call GetLayout "$(item Commands)" -1 '[]' | grep -q separator
 call Event "$(item "Toggle Tools")" clicked '<0>' 0
 absent Optional
 absent "Run Tool"
+absent Snap
+absent Green
 absent "Copy Selection"
 expect Print enabled false
 call Event "$(item "Toggle Printing")" clicked '<0>' 0

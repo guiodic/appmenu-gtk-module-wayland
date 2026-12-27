@@ -292,7 +292,7 @@ static void disconnect_models(Export *e)
     for (guint i = 0; i < e->models->len; i++)
         g_signal_handlers_disconnect_by_func(e->models->pdata[i], schedule, e);
     g_ptr_array_set_size(e->models, 0);
-    e->probe_rows = NULL;
+    g_clear_object(&e->probe_rows);
     g_clear_pointer(&e->probe_menu, gtk_widget_unparent);
     g_clear_object(&e->probe_anchor);
     g_clear_object(&e->probe_model);
@@ -376,7 +376,7 @@ static gboolean window_shortcut(GtkWindow *window, DbusmenuMenuitem *item, Actio
 
 /* A private group has no public getter. Let GTK resolve each detailed
  * action in an unmapped popover in the bar's action scope. A permanent
- * first row keeps the container observable even when all actions vanish. */
+ * pair of rows keeps the container observable even when all actions vanish. */
 static GtkWidget *row_container(GtkWidget *widget)
 {
     if (GTK_IS_ACTIONABLE(widget)) return gtk_widget_get_parent(widget);
@@ -399,18 +399,74 @@ static GtkWidget *probe_action(Export *e, const char *name, GVariant *target)
         g_menu_append(e->probe_model, "Anchor", NULL);
         e->probe_menu = gtk_popover_menu_new_from_model(G_MENU_MODEL(e->probe_model));
         gtk_widget_set_parent(e->probe_menu, heading);
-        e->probe_rows = row_container(e->probe_menu);
+        GtkWidget *rows = row_container(e->probe_menu);
+        /* Check that appending a known row adds exactly one sibling before
+         * interpreting an unchanged list as an absent action. */
+        if (rows) {
+            g_autoptr(GtkWidget) first = g_object_ref(gtk_widget_get_first_child(rows));
+            g_autoptr(GtkWidget) container = g_object_ref(rows);
+            g_menu_append(e->probe_model, "Anchor 2", NULL);
+            GtkWidget *second = gtk_widget_get_last_child(rows);
+            if (gtk_widget_get_first_child(rows) == first && GTK_IS_ACTIONABLE(second) &&
+                gtk_widget_get_prev_sibling(second) == first &&
+                gtk_widget_is_ancestor(rows, e->probe_menu))
+                e->probe_rows = g_steal_pointer(&container);
+        }
     }
-    if (!e->probe_rows) return NULL;
+    if (!e->probe_rows) {
+        e->complete = FALSE;
+        return NULL;
+    }
     GtkWidget *last = gtk_widget_get_last_child(e->probe_rows);
     g_autoptr(GMenuItem) entry = g_menu_item_new("Action", NULL);
     g_menu_item_set_action_and_target_value(entry, name, target);
     g_menu_item_set_attribute(entry, "hidden-when", "s", "action-missing");
     g_menu_append_item(e->probe_model, entry);
     GtkWidget *row = gtk_widget_get_last_child(e->probe_rows);
-    if (row == last || !GTK_IS_ACTIONABLE(row)) return NULL;
+    if (!gtk_widget_is_ancestor(e->probe_rows, e->probe_menu) ||
+        (row != last && (!GTK_IS_ACTIONABLE(row) || gtk_widget_get_prev_sibling(row) != last))) {
+        e->complete = FALSE;
+        return NULL;
+    }
+    if (row == last) return NULL;
     observe(e, G_OBJECT(row), "notify::sensitive");
     return row;
+}
+
+static void probe_active_changed(GtkWidget *row, GParamSpec *spec, DbusmenuMenuitem *item)
+{
+    gboolean active;
+    g_object_get(row, "active", &active, NULL);
+    dbusmenu_menuitem_property_set_int(item, "toggle-state", active);
+}
+
+/* GtkActionable has no state getter. GTK 4.18 exposes role/active on the
+ * generated row, but neither property is guaranteed by the interface.
+ * Never infer radio state merely from the presence of an action target. */
+static void bind_probe_state(Export *e, GtkWidget *row, DbusmenuMenuitem *item)
+{
+    GObjectClass *klass = G_OBJECT_GET_CLASS(row);
+    GParamSpec *role = g_object_class_find_property(klass, "role");
+    if (!G_IS_PARAM_SPEC_ENUM(role) || !(role->flags & G_PARAM_READABLE)) {
+        e->complete = FALSE;
+        return;
+    }
+    int value;
+    g_object_get(row, "role", &value, NULL);
+    GEnumValue *entry = g_enum_get_value(G_PARAM_SPEC_ENUM(role)->enum_class, value);
+    const char *nick = entry ? entry->value_nick : NULL;
+    observe(e, G_OBJECT(row), "notify::role");
+    if (g_strcmp0(nick, "normal") == 0) return;
+    gboolean radio = g_strcmp0(nick, "radio") == 0;
+    GParamSpec *active = g_object_class_find_property(klass, "active");
+    if ((!radio && g_strcmp0(nick, "check") != 0) ||
+        !G_IS_PARAM_SPEC_BOOLEAN(active) || !(active->flags & G_PARAM_READABLE)) {
+        e->complete = FALSE;
+        return;
+    }
+    dbusmenu_menuitem_property_set(item, "toggle-type", radio ? "radio" : "checkmark");
+    probe_active_changed(row, active, item);
+    g_signal_connect_object(row, "notify::active", G_CALLBACK(probe_active_changed), item, 0);
 }
 
 static gpointer action_group(Export *e, const char *name)
@@ -556,6 +612,7 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         a->fallback = TRUE;
         if (row) {
             dbusmenu_menuitem_property_set_bool(item, "enabled", gtk_widget_get_sensitive(row));
+            bind_probe_state(e, row, item);
             if (!has_shortcut) shortcut(gtk_window_get_application(e->window), item, a);
             return;
         }

@@ -63,8 +63,12 @@ name and target in a popover that is never shown. The module watches the
 rows for availability and sensitivity changes. Duplicate labels are safe.
 This relies on GTK exposing actionable rows in its menu widget hierarchy.
 Unresolved commands without a shortcut keep the local bar available.
-Direct toggle and radio state tracking remains limited to win. and app.
-action groups. Standard action enabled and toggle updates preserve item IDs.
+For win. and app. groups the exporter reads action state directly. For
+private groups it checks the row layout and inspects the runtime types of
+GTK's internal role and active properties. The check and radio roles follow
+notify::active without rebuilding the menu. If the layout or properties are
+unrecognized, the local bar stays available. This fallback was tested with
+GTK 4.18.6 and should be rechecked when upgrading GTK. Standard action enabled and toggle updates preserve item IDs.
 Structural changes rebuild the tree. The first registered GtkApplication
 accelerator is exported at build time. Boolean win. and app. submenu-action entries
 receive a change-state request on AboutToShow or opened and reset on closed,
@@ -78,7 +82,8 @@ rules apply to private widget groups through the observed menu rows.
 
 In the demo, open Recent to populate it. Under Commands, Toggle Tools adds or
 removes the disabled Optional action and a private group. Run Tool disables
-itself and hides Tool Shortcut. Toggle Printing controls Quick Print.
+itself and hides Tool Shortcut. Snap is a checkbox and Blue and Green are
+radio choices. Reset Tools restores the private action states. Toggle Printing controls Quick Print.
 Selecting text makes Copy Selection appear.
 Only run with trusted applications on a trusted session bus. Other clients
 on that bus can activate exported menu items.

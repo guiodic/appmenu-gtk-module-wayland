@@ -79,6 +79,12 @@ static void toggle_print(GSimpleAction *action, GVariant *parameter, GSimpleActi
     g_simple_action_set_enabled(print, !g_action_get_enabled(G_ACTION(print)));
 }
 
+static void reset_tools(GSimpleAction *action, GVariant *parameter, gpointer group)
+{
+    g_action_group_change_action_state(group, "snap", g_variant_new_boolean(FALSE));
+    g_action_group_change_action_state(group, "color", g_variant_new_string("blue"));
+}
+
 static void run_tool(GSimpleAction *action, GVariant *parameter, gpointer data)
 {
     g_assert_cmpstr(g_variant_get_string(parameter, NULL), ==, "blue");
@@ -97,6 +103,12 @@ static void toggle_tools(GSimpleAction *action, GVariant *parameter, GtkWidget *
         g_autoptr(GSimpleAction) run = g_simple_action_new("run", G_VARIANT_TYPE_STRING);
         g_signal_connect(run, "activate", G_CALLBACK(run_tool), NULL);
         g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(run));
+        const GActionEntry entries[] = {
+            { .name = "snap", .state = "false" },
+            { .name = "color", .parameter_type = "s", .state = "'blue'" },
+            { .name = "reset", .activate = reset_tools }
+        };
+        g_action_map_add_action_entries(G_ACTION_MAP(group), entries, G_N_ELEMENTS(entries), group);
         gtk_widget_insert_action_group(window, "tools", G_ACTION_GROUP(group));
     } else {
         gtk_widget_insert_action_group(window, "tools", NULL);
@@ -162,6 +174,10 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     conditional(commands, "Toggle Tools", "win.tools", "macos-menubar");
     g_autoptr(GMenu) extra = g_menu_new();
     conditional(extra, "Copy Selection", "clipboard.copy", "action-disabled");
+    conditional(extra, "Snap", "tools.snap", "action-missing");
+    conditional(extra, "Blue", "tools.color::blue", "action-missing");
+    conditional(extra, "Green", "tools.color::green", "action-missing");
+    conditional(extra, "Reset Tools", "tools.reset", "action-missing");
     conditional(extra, "Run Tool", "tools.run::blue", "action-missing");
     conditional(extra, "Tool Shortcut", "tools.run::blue", "action-disabled");
     conditional(extra, "Optional", "win.optional", "action-missing");
