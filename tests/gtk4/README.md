@@ -78,7 +78,12 @@ GTK 4.18.6 and should be rechecked when upgrading GTK. Standard action enabled a
 Structural changes rebuild the tree. The first registered GtkApplication
 accelerator is exported at build time. Boolean win. and app. submenu-action entries
 receive a change-state request on AboutToShow or opened and reset on closed,
-removal or teardown. Clients that omit closed may leave the action open until
+removal or teardown. A hidden GtkPopoverMenu routes the request through
+the bar’s action groups. This depends on GTK’s submenu button hierarchy.
+Windows share an open count for application actions that accept the state
+change synchronously. GTK does not expose the identity of actions in inserted
+groups, so sharing a single such group across bars is unsupported.
+Clients that omit closed may leave the action open until
 teardown. Non-themed icons and custom widgets are not fully represented.
 
 The exporter evaluates hidden-when for win. and app. actions and the standard

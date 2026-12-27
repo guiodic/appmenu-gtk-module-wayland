@@ -138,8 +138,25 @@ int main(void)
     e->hidden = FALSE;
     submenu_event(headings->data, "closed", NULL, 0, G_OBJECT(e->pending));
     g_assert_true(is_open(G_ACTION(lazy)));
+    g_autoptr(GSimpleAction) scoped = g_simple_action_new_stateful(
+        "lazy", NULL, g_variant_new_boolean(FALSE));
+    guint activations = 0;
+    g_signal_connect(scoped, "activate", G_CALLBACK(count_activation), &activations);
+    g_autoptr(GSimpleActionGroup) scoped_group = g_simple_action_group_new();
+    g_action_map_add_action(G_ACTION_MAP(scoped_group), G_ACTION(scoped));
+    gtk_widget_insert_action_group(e->bar, "app", G_ACTION_GROUP(scoped_group));
+    wait_for_idle();
+    DbusmenuMenuitem *shadow = dbusmenu_menuitem_get_children(e->root)->data;
+    about_to_show(shadow, G_OBJECT(e->pending));
+    g_assert_true(is_open(G_ACTION(scoped)));
+    g_assert_true(is_open(G_ACTION(lazy)));
     gtk_window_destroy(exports[1]->window);
     g_assert_false(is_open(G_ACTION(lazy)));
+    g_assert_true(is_open(G_ACTION(scoped)));
+    submenu_event(shadow, "closed", NULL, 0, G_OBJECT(e->pending));
+    g_assert_false(is_open(G_ACTION(scoped)));
+    g_assert_cmpuint(activations, ==, 0);
+    gtk_widget_insert_action_group(e->bar, "app", NULL);
     /* Identical sibling headings must keep separate IDs and open states.
      * Remove the first heading with either the first or the second open. */
     g_menu_remove_all(model);

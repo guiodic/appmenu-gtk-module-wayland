@@ -581,36 +581,68 @@ typedef struct {
     GMenuModel *model;
     GAction *action;
     int id, parent;
-    gboolean open;
+    char *name;
+    GtkWidget *state_row;
+    GObject *opened; /* Shared GAction or the scoped GTK submenu proxy. */
 } Submenu;
 
-/* An app action can be shared across windows. Update the count before
- * invoking application code, which may synchronously close other menus. */
-static void change_open_count(GAction *action, gboolean open)
+#define OPEN_COUNT KEY "-open-count"
+
+static void close_submenu(GObject *opened)
 {
-    const char *key = KEY "-open-count";
-    guint count = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(action), key));
-    g_return_if_fail(open || count > 0);
-    guint next = open ? count + 1 : count - 1;
-    g_object_set_data(G_OBJECT(action), key, GUINT_TO_POINTER(next));
-    if (!count || !next)
-        g_action_change_state(action, g_variant_new_boolean(open));
+    if (GTK_IS_POPOVER_MENU(opened)) {
+        GtkWidget *menu = GTK_WIDGET(opened);
+        GtkWidget *back = g_object_get_data(opened, KEY "-back");
+        if (back) gtk_widget_activate(back);
+        if (gtk_widget_get_parent(menu)) gtk_widget_unparent(menu);
+    } else {
+        guint count = GPOINTER_TO_UINT(g_object_get_data(opened, OPEN_COUNT));
+        g_return_if_fail(count > 0);
+        g_object_set_data(opened, OPEN_COUNT, GUINT_TO_POINTER(count - 1));
+        if (count == 1) g_action_change_state(G_ACTION(opened), g_variant_new_boolean(FALSE));
+    }
+    g_object_unref(opened);
 }
 
-static void set_open(Submenu *sub, gboolean open)
+/* GTK has no public widget-scoped change_action_state(). Let its native
+ * submenu tracker send the request, without showing a popup or invoking
+ * the action's (potentially unrelated) activate handler. */
+static GObject *open_submenu(GtkWidget *bar, const char *name)
 {
-    if (!sub->action || sub->open == open) return;
-    sub->open = open;
-    /* Application callbacks may destroy the window or replace the model. */
-    g_autoptr(GAction) action = g_object_ref(sub->action);
-    change_open_count(action, open);
+    GtkWidget *anchor = gtk_widget_get_first_child(bar);
+    if (!anchor) return NULL;
+    g_autoptr(GMenu) model = g_menu_new();
+    g_autoptr(GMenu) empty = g_menu_new();
+    g_autoptr(GMenuItem) entry = g_menu_item_new_submenu("Submenu", G_MENU_MODEL(empty));
+    g_menu_item_set_attribute(entry, "submenu-action", "s", name);
+    g_menu_append_item(model, entry);
+    g_autoptr(GtkWidget) menu = g_object_ref_sink(gtk_popover_menu_new_from_model(G_MENU_MODEL(model)));
+    /* A rebuild can replace the heading while the submenu is open.
+     * Unparenting the proxy on close releases the parent-child link. */
+    g_object_set_data_full(G_OBJECT(menu), KEY "-anchor", g_object_ref(anchor), g_object_unref);
+    gtk_widget_set_parent(menu, anchor);
+    GtkWidget *rows = row_container(menu);
+    GtkWidget *button = rows ? gtk_widget_get_first_child(rows) : NULL;
+    GtkWidget *stack = button ? gtk_widget_get_ancestor(button, GTK_TYPE_STACK) : NULL;
+    GtkWidget *page = stack ? gtk_stack_get_child_by_name(GTK_STACK(stack), "Submenu") : NULL;
+    GtkWidget *back = page ? gtk_widget_get_first_child(page) : NULL;
+    if (button) gtk_widget_set_focusable(button, FALSE);
+    if (back) gtk_widget_set_focusable(back, FALSE);
+    if (!GTK_IS_ACTIONABLE(back) || !gtk_widget_activate(button)) {
+        gtk_widget_unparent(menu);
+        return NULL;
+    }
+    g_object_set_data_full(G_OBJECT(menu), KEY "-back", g_object_ref(back), g_object_unref);
+    return G_OBJECT(g_steal_pointer(&menu));
 }
 
 static void free_submenu(gpointer data)
 {
     Submenu *sub = data;
     g_rc_box_release_full(sub->row, row_clear);
-    set_open(sub, FALSE);
+    if (sub->opened) close_submenu(sub->opened);
+    g_clear_object(&sub->state_row);
+    g_free(sub->name);
     g_clear_object(&sub->action);
     g_object_unref(sub->model);
     g_free(sub);
@@ -624,9 +656,44 @@ static gboolean about_to_show(DbusmenuMenuitem *item, GObject *token)
         Submenu *sub = e->submenus->pdata[i];
         if (sub->id != dbusmenu_menuitem_get_id(item)) continue;
         if (!row_current(e, sub->row)) return FALSE;
-        set_open(sub, TRUE);
+        if (sub->opened || !sub->action) return e->idle != 0;
+        g_autoptr(GAction) action = g_object_ref(sub->action);
+        guint count = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(action), OPEN_COUNT));
+        GObject *opened = NULL;
+        /* Another window may have opened the outer action while this
+         * bar resolves the same name to a different, closed action. */
+        gboolean active = FALSE;
+        if (count && sub->state_row) g_object_get(sub->state_row, "active", &active, NULL);
+        if (!active) {
+            g_autoptr(GVariant) before = g_action_get_state(action);
+            opened = open_submenu(e->bar, sub->name);
+            e = g_object_get_data(token, KEY);
+            if (!opened) {
+                if (e) {
+                    e->complete = FALSE;
+                    visibility(e);
+                }
+                return FALSE;
+            }
+            /* Only share an action which actually responded to this request.
+             * Otherwise GTK must also resolve the close in the bar's scope. */
+            g_autoptr(GVariant) after = g_action_get_state(action);
+            if (!g_variant_get_boolean(before) && g_variant_get_boolean(after)) {
+                gtk_widget_unparent(GTK_WIDGET(opened));
+                g_clear_object(&opened);
+            }
+        }
+        if (!opened) {
+            opened = g_object_ref(G_OBJECT(action));
+            g_object_set_data(opened, OPEN_COUNT, GUINT_TO_POINTER(count + 1));
+        }
         e = g_object_get_data(token, KEY);
-        return e && e->idle;
+        if (!e || !g_ptr_array_find(e->submenus, sub, NULL)) {
+            close_submenu(opened);
+            return FALSE;
+        }
+        sub->opened = opened;
+        return e->idle != 0;
     }
     return FALSE;
 }
@@ -644,7 +711,7 @@ static gboolean submenu_event(DbusmenuMenuitem *item, const char *event,
     /* Some clients only close the parent. Walk the pre-order list before
      * calling application code, then close descendants first. */
     g_autoptr(GHashTable) closed = g_hash_table_new(NULL, NULL);
-    g_autoptr(GPtrArray) actions = g_ptr_array_new_with_free_func(g_object_unref);
+    g_autoptr(GPtrArray) actions = g_ptr_array_new();
     int id = dbusmenu_menuitem_get_id(item);
     g_hash_table_add(closed, GINT_TO_POINTER(id));
     for (guint i = 0; i < e->submenus->len; i++) {
@@ -653,13 +720,10 @@ static gboolean submenu_event(DbusmenuMenuitem *item, const char *event,
         if (sub->id != id && !g_hash_table_contains(closed, GINT_TO_POINTER(sub->parent)))
             continue;
         g_hash_table_add(closed, GINT_TO_POINTER(sub->id));
-        if (sub->open) {
-            sub->open = FALSE;
-            g_ptr_array_add(actions, g_object_ref(sub->action));
-        }
+        if (sub->opened) g_ptr_array_add(actions, g_steal_pointer(&sub->opened));
     }
     for (guint i = actions->len; i > 0; i--)
-        change_open_count(actions->pdata[i - 1], FALSE);
+        close_submenu(actions->pdata[i - 1]);
     return TRUE;
 }
 
@@ -707,6 +771,14 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, MenuRow **path,
         }
     }
     Submenu *sub = track_link(e, parent, *path, source, index, model, action, FALSE);
+    if (action) {
+        if (!sub->name) sub->name = g_strdup(name);
+        GtkWidget *row = probe_action(e, name, NULL);
+        if (row && !G_IS_PARAM_SPEC_BOOLEAN(g_object_class_find_property(G_OBJECT_GET_CLASS(row), "active")))
+            row = NULL;
+        g_set_object(&sub->state_row, row);
+        if (!row) e->complete = FALSE;
+    }
     *path = sub->row;
     DbusmenuMenuitem *item = sub->id ? dbusmenu_menuitem_new_with_id(sub->id)
                                     : dbusmenu_menuitem_new();
