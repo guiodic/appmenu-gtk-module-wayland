@@ -58,10 +58,13 @@ request produces no change, the module disables that direction until the
 field changes. Availability before the first request remains an estimate.
 The module records no text and never performs a speculative edit.
 
-For a late widget action group the module observes the sensitivity of a
-unique plain menu command with the same label. It still activates the original
-action by name. Ambiguous or parameterized unresolved actions keep the local
-bar visible. Standard action enabled and toggle updates preserve item IDs.
+For widget action groups inserted after mapping, GTK resolves each action
+name and target in a popover that is never shown. The module watches the
+rows for availability and sensitivity changes. Duplicate labels are safe.
+This relies on GTK exposing actionable rows in its menu widget hierarchy.
+Unresolved commands without a shortcut keep the local bar available.
+Direct toggle and radio state tracking remains limited to win. and app.
+action groups. Standard action enabled and toggle updates preserve item IDs.
 Structural changes rebuild the tree. The first registered GtkApplication
 accelerator is exported at build time. Boolean win. and app. submenu-action entries
 receive a change-state request on AboutToShow or opened and reset on closed,
@@ -70,12 +73,12 @@ teardown. Non-themed icons and custom widgets are not fully represented.
 
 The exporter evaluates hidden-when for win. and app. actions and the standard
 editing commands. action-missing still shows a disabled action, while
-action-disabled hides it. macos-menubar has no effect on Wayland. Conditional
-commands in private widget action groups cannot be queried reliably, so the
-exporter omits them and keeps the local bar available.
+action-disabled hides it. macos-menubar has no effect on Wayland. The same
+rules apply to private widget groups through the observed menu rows.
 
 In the demo, open Recent to populate it. Under Commands, Toggle Tools adds or
-removes the disabled Optional action. Toggle Printing controls Quick Print.
+removes the disabled Optional action and a private group. Run Tool disables
+itself and hides Tool Shortcut. Toggle Printing controls Quick Print.
 Selecting text makes Copy Selection appear.
 Only run with trusted applications on a trusted session bus. Other clients
 on that bus can activate exported menu items.

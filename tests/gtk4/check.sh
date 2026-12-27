@@ -63,14 +63,21 @@ expect Save icon-name "'document-save'"
 call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
 absent Optional
+absent "Run Tool"
 absent "Copy Selection"
 if call GetLayout "$(item Commands)" -1 '[]' | grep -q separator; then exit 1; fi
 call Event "$(item "Toggle Tools")" clicked '<0>' 0
 expect Optional enabled false
+expect "Run Tool" enabled true
+expect "Tool Shortcut" enabled true
+call Event "$(item "Run Tool")" clicked '<0>' 0
+expect "Run Tool" enabled false
+absent "Tool Shortcut"
 absent "Quick Print"
 call GetLayout "$(item Commands)" -1 '[]' | grep -q separator
 call Event "$(item "Toggle Tools")" clicked '<0>' 0
 absent Optional
+absent "Run Tool"
 absent "Copy Selection"
 expect Print enabled false
 call Event "$(item "Toggle Printing")" clicked '<0>' 0

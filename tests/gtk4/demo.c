@@ -79,14 +79,27 @@ static void toggle_print(GSimpleAction *action, GVariant *parameter, GSimpleActi
     g_simple_action_set_enabled(print, !g_action_get_enabled(G_ACTION(print)));
 }
 
-static void toggle_tools(GSimpleAction *action, GVariant *parameter, GActionMap *map)
+static void run_tool(GSimpleAction *action, GVariant *parameter, gpointer data)
 {
+    g_assert_cmpstr(g_variant_get_string(parameter, NULL), ==, "blue");
+    g_simple_action_set_enabled(action, FALSE);
+}
+
+static void toggle_tools(GSimpleAction *action, GVariant *parameter, GtkWidget *window)
+{
+    GActionMap *map = G_ACTION_MAP(window);
     gboolean show = !g_action_map_lookup_action(map, "optional");
     if (show) {
         g_autoptr(GSimpleAction) optional = g_simple_action_new("optional", NULL);
         g_simple_action_set_enabled(optional, FALSE);
         g_action_map_add_action(map, G_ACTION(optional));
+        g_autoptr(GSimpleActionGroup) group = g_simple_action_group_new();
+        g_autoptr(GSimpleAction) run = g_simple_action_new("run", G_VARIANT_TYPE_STRING);
+        g_signal_connect(run, "activate", G_CALLBACK(run_tool), NULL);
+        g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(run));
+        gtk_widget_insert_action_group(window, "tools", G_ACTION_GROUP(group));
     } else {
+        gtk_widget_insert_action_group(window, "tools", NULL);
         g_action_map_remove_action(map, "optional");
     }
 }
@@ -149,6 +162,8 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     conditional(commands, "Toggle Tools", "win.tools", "macos-menubar");
     g_autoptr(GMenu) extra = g_menu_new();
     conditional(extra, "Copy Selection", "clipboard.copy", "action-disabled");
+    conditional(extra, "Run Tool", "tools.run::blue", "action-missing");
+    conditional(extra, "Tool Shortcut", "tools.run::blue", "action-disabled");
     conditional(extra, "Optional", "win.optional", "action-missing");
     g_autoptr(GSimpleAction) toggle = g_simple_action_new("toggle-print", NULL);
     g_signal_connect_object(toggle, "activate", G_CALLBACK(toggle_print),

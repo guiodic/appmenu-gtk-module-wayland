@@ -106,13 +106,27 @@ int main(int argc, char **argv)
     expect_visible(bar, !hiding);
     if (hiding) {
         g_menu_append(sub, "Late", "extra.test");
+        g_menu_append(sub, "Late", "extra.choice::blue");
+        g_menu_append(sub, "Late", "extra.choice::green");
         expect_visible(bar, TRUE);
         g_autoptr(GSimpleActionGroup) extra = g_simple_action_group_new();
         g_action_map_add_action(G_ACTION_MAP(extra), G_ACTION(action));
         gtk_widget_insert_action_group(GTK_WIDGET(first), "extra", G_ACTION_GROUP(extra));
+        drain(80);
+        expect_visible(bar, TRUE);
+        g_autoptr(GSimpleAction) choice = g_simple_action_new("choice", G_VARIANT_TYPE_STRING);
+        g_simple_action_set_enabled(choice, FALSE);
+        g_action_map_add_action(G_ACTION_MAP(extra), G_ACTION(choice));
+        expect_visible(bar, FALSE);
+        g_action_map_remove_action(G_ACTION_MAP(extra), "choice");
+        expect_visible(bar, TRUE);
+        g_simple_action_set_enabled(choice, TRUE);
+        g_action_map_add_action(G_ACTION_MAP(extra), G_ACTION(choice));
         expect_visible(bar, FALSE);
         gtk_widget_insert_action_group(GTK_WIDGET(first), "extra", NULL);
         expect_visible(bar, TRUE);
+        g_menu_remove(sub, 4);
+        g_menu_remove(sub, 3);
         g_menu_remove(sub, 2);
         expect_visible(bar, FALSE);
         g_menu_remove_all(sub);

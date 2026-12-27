@@ -6,6 +6,8 @@
 #define KEY "appmenu4-export"
 typedef struct {
     GtkWidget *bar;
+    GtkWidget *probe_anchor, *probe_menu, *probe_rows;
+    GMenu *probe_model;
     GtkWindow *window;
     DbusmenuServer *server;
     DbusmenuMenuitem *root;
@@ -290,6 +292,10 @@ static void disconnect_models(Export *e)
     for (guint i = 0; i < e->models->len; i++)
         g_signal_handlers_disconnect_by_func(e->models->pdata[i], schedule, e);
     g_ptr_array_set_size(e->models, 0);
+    e->probe_rows = NULL;
+    g_clear_pointer(&e->probe_menu, gtk_widget_unparent);
+    g_clear_object(&e->probe_anchor);
+    g_clear_object(&e->probe_model);
 }
 
 static void enabled_changed(GActionGroup *group, const char *name,
@@ -368,40 +374,43 @@ static gboolean window_shortcut(GtkWindow *window, DbusmenuMenuitem *item, Actio
     return FALSE;
 }
 
-/* GTK has no getter or insertion signal for widget action groups. Observe
- * the native menu's sensitivity only for a unique, plain command. Never
- * use a label to dispatch an action or to choose between duplicate items. */
-static void find_native(GtkWidget *parent, const char *label, GtkWidget **match, guint *count)
+/* A private group has no public getter. Let GTK resolve each detailed
+ * action in an unmapped popover in the bar's action scope. A permanent
+ * first row keeps the container observable even when all actions vanish. */
+static GtkWidget *row_container(GtkWidget *widget)
 {
-    for (GtkWidget *w = gtk_widget_get_first_child(parent); w && *count < 2;
-         w = gtk_widget_get_next_sibling(w)) {
-        if (GTK_IS_LABEL(w) && g_str_equal(gtk_label_get_label(GTK_LABEL(w)), label) &&
-            gtk_widget_get_ancestor(w, GTK_TYPE_POPOVER_MENU)) {
-            GtkWidget *button = gtk_widget_get_parent(w);
-            if (GTK_IS_ACTIONABLE(button) &&
-                gtk_accessible_get_accessible_role(GTK_ACCESSIBLE(button)) == GTK_ACCESSIBLE_ROLE_MENU_ITEM) {
-                *match = button;
-                (*count)++;
-            }
-        }
-        find_native(w, label, match, count);
+    if (GTK_IS_ACTIONABLE(widget)) return gtk_widget_get_parent(widget);
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *rows = row_container(child);
+        if (rows) return rows;
     }
+    return NULL;
 }
 
-static gboolean observe_native(Export *e, DbusmenuMenuitem *item, Action *a)
+static GtkWidget *probe_action(Export *e, const char *name, GVariant *target)
 {
-    if (a->target) return FALSE;
-    GtkWidget *button = NULL;
-    guint count = 0;
-    find_native(e->bar, dbusmenu_menuitem_property_get(item, "label"), &button, &count);
-    if (count != 1) return FALSE;
-    const char *name = gtk_actionable_get_action_name(GTK_ACTIONABLE(button));
-    if (name && !g_str_equal(name, a->name)) return FALSE;
-    observe(e, G_OBJECT(button), "notify::sensitive");
-    gboolean enabled = gtk_widget_get_sensitive(button);
-    dbusmenu_menuitem_property_set_bool(item, "enabled", enabled);
-    a->fallback = TRUE;
-    return enabled;
+    if (!e->probe_model) {
+        /* The bar itself expects only menu headings as direct children. */
+        GtkWidget *heading = gtk_widget_get_first_child(e->bar);
+        if (!heading) return NULL;
+        e->probe_anchor = g_object_ref(heading);
+        e->probe_model = g_menu_new();
+        g_menu_append(e->probe_model, "Anchor", NULL);
+        e->probe_menu = gtk_popover_menu_new_from_model(G_MENU_MODEL(e->probe_model));
+        gtk_widget_set_parent(e->probe_menu, heading);
+        e->probe_rows = row_container(e->probe_menu);
+    }
+    if (!e->probe_rows) return NULL;
+    GtkWidget *last = gtk_widget_get_last_child(e->probe_rows);
+    g_autoptr(GMenuItem) entry = g_menu_item_new("Action", NULL);
+    g_menu_item_set_action_and_target_value(entry, name, target);
+    g_menu_item_set_attribute(entry, "hidden-when", "s", "action-missing");
+    g_menu_append_item(e->probe_model, entry);
+    GtkWidget *row = gtk_widget_get_last_child(e->probe_rows);
+    if (row == last || !GTK_IS_ACTIONABLE(row)) return NULL;
+    observe(e, G_OBJECT(row), "notify::sensitive");
+    return row;
 }
 
 static gpointer action_group(Export *e, const char *name)
@@ -526,7 +535,7 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *model,
 }
 
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
-                        int index, char *name)
+                        int index, char *name, GtkWidget *row)
 {
     Action *a = g_new0(Action, 1);
     g_weak_ref_init(&a->widget, e->bar);
@@ -543,14 +552,15 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
 
     gpointer group = action_group(e, name);
     if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
-        if (window_shortcut(e->window, item, a)) {
-            a->fallback = TRUE;
+        gboolean has_shortcut = window_shortcut(e->window, item, a);
+        a->fallback = TRUE;
+        if (row) {
+            dbusmenu_menuitem_property_set_bool(item, "enabled", gtk_widget_get_sensitive(row));
+            if (!has_shortcut) shortcut(gtk_window_get_application(e->window), item, a);
             return;
         }
-        if (observe_native(e, item, a)) {
-            shortcut(gtk_window_get_application(e->window), item, a);
-            return;
-        }
+        if (has_shortcut) return;
+        dbusmenu_menuitem_property_set_bool(item, "enabled", FALSE);
         if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 unresolved %s\n", name);
         e->complete = FALSE;
         return;
@@ -579,7 +589,8 @@ static char *qualified_name(GMenuModel *model, int index, const char *attribute,
     return prefix ? g_strconcat(prefix, ".", name, NULL) : g_steal_pointer(&name);
 }
 
-static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char *name)
+static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char *name,
+                            GtkWidget *row)
 {
     g_autofree char *rule = NULL;
     if (!g_menu_model_get_item_attribute(model, index, "hidden-when", "s", &rule))
@@ -603,9 +614,9 @@ static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char 
     gpointer group = action_group(e, name);
     gboolean enabled;
     const GVariantType *parameter;
+    if (row) return disabled && !gtk_widget_get_sensitive(row);
     if (!G_IS_ACTION_GROUP(group)) {
-        /* Private widget groups cannot be queried through GTK's public API. */
-        e->complete = FALSE;
+        if (!e->probe_rows) e->complete = FALSE;
         return TRUE;
     }
     if (!g_action_group_query_action(group, name + 4, &enabled, &parameter,
@@ -651,7 +662,16 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
             continue;
         }
         g_autofree char *name = qualified_name(model, i, "action", prefix);
-        if (item_hidden(e, model, i, name)) continue;
+        GtkWidget *row = NULL;
+        if (name && !editing_action(name)) {
+            gpointer group = action_group(e, name);
+            if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
+                g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(
+                    model, i, G_MENU_ATTRIBUTE_TARGET, NULL);
+                row = probe_action(e, name, target);
+            }
+        }
+        if (item_hidden(e, model, i, name, row)) continue;
         g_autofree char *label = NULL;
         if (!g_menu_model_get_item_attribute(model, i, "label", "s", &label)) {
             if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 missing label\n");
@@ -688,7 +708,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
                          dbusmenu_menuitem_get_id(item), &(SectionState){0});
         } else if (name) {
             e->commands++;
-            bind_action(e, item, model, i, g_steal_pointer(&name));
+            bind_action(e, item, model, i, g_steal_pointer(&name), row);
         } else {
             if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 no action %s\n", label);
             e->complete = FALSE;
@@ -757,6 +777,11 @@ static gboolean rebuild(gpointer data)
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
     if (model) append_model(e, root, model, 0, NULL, 0, &(SectionState){0});
     g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
+    /* Start observing after construction to avoid scheduling our own rebuild. */
+    if (e->probe_rows) {
+        g_autoptr(GListModel) rows = gtk_widget_observe_children(e->probe_rows);
+        observe(e, G_OBJECT(rows), "items-changed");
+    }
     if (!e->commands) e->complete = FALSE;
     watch_edits(e);
     dbusmenu_server_set_root(e->server, root);
