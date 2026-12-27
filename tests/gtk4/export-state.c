@@ -1,5 +1,29 @@
 /* Exercise private export state without requiring a KWin appmenu binding. */
+#include <gio/gio.h>
+
+/* Pause only the selected request, after the worker has opened its stream.
+ * Keep this synchronization out of the installed module. */
+typedef struct {
+    GAsyncQueue *started;
+    GAsyncQueue *resume;
+} LoadGate;
+
+static GInputStream *test_icon_load(GLoadableIcon *icon, int size, char **type,
+                                    GCancellable *cancel, GError **error)
+{
+    GInputStream *stream = g_loadable_icon_load(icon, size, type, cancel, error);
+    LoadGate *gate = g_object_get_data(G_OBJECT(cancel), "load-gate");
+    if (gate) {
+        g_assert_nonnull(stream);
+        g_async_queue_push(gate->started, gate);
+        g_async_queue_pop(gate->resume);
+    }
+    return stream;
+}
+
+#define g_loadable_icon_load test_icon_load
 #include "../../src/gtk-4.0/export.c"
+#undef g_loadable_icon_load
 
 static void wait_for_idle(void)
 {
@@ -120,9 +144,15 @@ static void check_icons(GtkWidget *bar, int scale)
 
     g_autoptr(GVariant) embedded = g_icon_serialize(G_ICON(source));
     layout = (IconLayout){ .cancel = g_cancellable_new() };
+    LoadGate gate = { g_async_queue_new(), g_async_queue_new() };
+    g_object_set_data(G_OBJECT(layout.cancel), "load-gate", &gate);
     export_icon(bar, item, embedded, scale, &layout);
+    g_assert_true(g_async_queue_timeout_pop(gate.started, 5 * G_USEC_PER_SEC) == &gate);
     g_cancellable_cancel(layout.cancel);
+    g_async_queue_push(gate.resume, &gate);
     drain_icons(g_steal_pointer(&layout.cancel));
+    g_async_queue_unref(gate.started);
+    g_async_queue_unref(gate.resume);
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
 
     layout = (IconLayout){ .cancel = g_cancellable_new() };
