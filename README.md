@@ -214,7 +214,11 @@ does not count as a command for hiding the local bar. Entries with `hidden-when=
 `hidden-when="action-disabled"` are omitted from the exported tree while
 the condition holds. The local bar stays visible for empty command trees,
 unsupported submenu actions and unresolved commands. Automatic hiding requires a KWin appmenu
-binding and a registrar advertising GetMenuForWindow. Set `APPMENU4_HIDE=0`
+binding and a registrar advertising GetMenuForWindow. The module rechecks
+a ready registrar every 10 seconds, once per session bus connection.
+KWin does not confirm that a panel or decoration has displayed the menu.
+If rendering fails while the registrar remains available, the local bar
+can stay hidden. Set `APPMENU4_HIDE=0`
 to keep the local bar visible while exporting.
 
 **Session bus access.** Enable this module only on a trusted session bus.

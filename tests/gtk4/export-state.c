@@ -101,15 +101,27 @@ int main(void)
      * CTest bounds both waits if a regression stops scheduling probes. */
     guint owner = g_bus_own_name_on_connection(e->bus, REGISTRAR,
         G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, NULL, NULL, NULL, NULL);
-    while (e->probe_attempts < 5) g_main_context_iteration(NULL, TRUE);
-    g_assert_false(e->registrar);
+    while (!e->registrar || e->registrar->attempts < 5) g_main_context_iteration(NULL, TRUE);
+    g_assert_false(e->registrar->ready);
+    g_assert_true(e->registrar == exports[1]->registrar);
     g_autoptr(GDBusNodeInfo) api = g_dbus_node_info_new_for_xml(
         "<node><interface name='" REGISTRAR "'><method name='GetMenuForWindow'/>"
         "</interface></node>", NULL);
     guint registration = g_dbus_connection_register_object(e->bus,
         "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
     g_assert_cmpuint(registration, !=, 0);
-    while (!e->registrar) g_main_context_iteration(NULL, TRUE);
+    while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
+    g_dbus_connection_unregister_object(e->bus, registration);
+    /* Keep the same owner. Advance the periodic timer without sleeping. */
+    GSource *timer = g_main_context_find_source_by_id(NULL, e->registrar->timer);
+    g_assert_nonnull(timer);
+    g_source_set_ready_time(timer, 0);
+    while (e->registrar->ready) g_main_context_iteration(NULL, TRUE);
+    g_assert_nonnull(e->registrar->owner);
+    registration = g_dbus_connection_register_object(e->bus,
+        "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
+    g_assert_cmpuint(registration, !=, 0);
+    while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
     g_dbus_connection_unregister_object(e->bus, registration);
     g_bus_unown_name(owner);
 

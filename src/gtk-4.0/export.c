@@ -5,6 +5,15 @@
 
 #define KEY "appmenu4-export"
 typedef struct {
+    GDBusConnection *bus; /* Borrowed from the subscribed exports. */
+    GPtrArray *subscribers;
+    GCancellable *probe;
+    char *owner;
+    guint watch, timer, attempts;
+    gboolean ready;
+} Registrar;
+
+typedef struct {
     GtkWidget *bar;
     GtkWidget *probe_anchor, *probe_menu, *probe_rows;
     GMenu *probe_model;
@@ -13,14 +22,13 @@ typedef struct {
     DbusmenuMenuitem *root;
     GtkEventController *keys;
     GDBusConnection *bus;
-    GCancellable *pending, *probe;
-    char *owner;
-    guint probe_timer, probe_attempts;
+    GCancellable *pending;
+    Registrar *registrar;
     char *path;
     GPtrArray *models, *edits, *submenus, *previous;
     GObject *edit_watch;
-    guint verify, retries, idle, watch, global;
-    gboolean registrar, hidden, complete;
+    guint verify, retries, idle, global;
+    gboolean hidden, complete;
     GPtrArray *edit_filters;
     guint commands;
     gunichar last_key;
@@ -879,7 +887,7 @@ static gboolean mnemonic(GtkEventControllerKey *keys, guint key, guint code,
 
 static void visibility(Export *e)
 {
-    gboolean hide = e->menu && e->registrar && e->complete &&
+    gboolean hide = e->menu && e->registrar && e->registrar->ready && e->complete &&
                     g_strcmp0(g_getenv("APPMENU4_HIDE"), "0") != 0;
     if (hide != e->hidden) {
         e->hidden = hide;
@@ -960,17 +968,31 @@ static const struct wl_registry_listener listener = {announced, removed};
 
 #define REGISTRAR "com.canonical.AppMenu.Registrar"
 
-static void clear_registrar(Export *e)
+/* One name watch and one probe per session connection. Visibility changes
+ * can synchronously destroy any window, including the last subscriber. */
+static void registrar_status(Registrar *r, gboolean ready)
 {
-    if (e->probe) {
-        g_object_set_data(G_OBJECT(e->probe), KEY, NULL);
-        g_cancellable_cancel(e->probe);
-        g_clear_object(&e->probe);
+    if (r->ready == ready) return;
+    r->ready = ready;
+    g_autoptr(GPtrArray) tokens = g_ptr_array_new_with_free_func(g_object_unref);
+    for (guint i = 0; i < r->subscribers->len; i++)
+        g_ptr_array_add(tokens, g_object_ref(r->subscribers->pdata[i]));
+    for (guint i = 0; i < tokens->len; i++) {
+        Export *e = g_object_get_data(tokens->pdata[i], KEY);
+        if (e) visibility(e);
     }
-    if (e->probe_timer) g_source_remove(e->probe_timer);
-    e->probe_timer = e->probe_attempts = 0;
-    g_clear_pointer(&e->owner, g_free);
-    e->registrar = FALSE;
+}
+
+static void clear_registrar(Registrar *r)
+{
+    if (r->probe) {
+        g_object_set_data(G_OBJECT(r->probe), KEY, NULL);
+        g_cancellable_cancel(r->probe);
+        g_clear_object(&r->probe);
+    }
+    if (r->timer) g_source_remove(r->timer);
+    r->timer = r->attempts = 0;
+    g_clear_pointer(&r->owner, g_free);
 }
 
 /* Fast startup retries, then at most one probe every 30 seconds. */
@@ -1004,43 +1026,74 @@ static void registrar_ready(GObject *bus, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GCancellable) token = data;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, NULL);
-    Export *e = g_object_get_data(G_OBJECT(token), KEY);
-    if (!e) return;
-    if (reply && registrar_has_api(reply)) {
-        e->registrar = TRUE;
-        visibility(e);
-        return;
+    Registrar *r = g_object_get_data(G_OBJECT(token), KEY);
+    if (!r) return;
+    gboolean available = reply && registrar_has_api(reply);
+    if (available) {
+        /* Object registration can disappear without a name-owner change. */
+        r->attempts = 0;
+        r->timer = g_timeout_add_seconds(10, probe_registrar, r);
+    } else {
+        r->timer = g_timeout_add(retry_delay(&r->attempts), probe_registrar, r);
     }
-    /* Plasma registers its service name just before exporting the object. */
-    e->probe_timer = g_timeout_add(retry_delay(&e->probe_attempts), probe_registrar, e);
+    registrar_status(r, available);
 }
 
 static gboolean probe_registrar(gpointer data)
 {
-    Export *e = data;
-    e->probe_timer = 0;
-    g_dbus_connection_call(e->bus, e->owner, "/com/canonical/AppMenu/Registrar",
+    Registrar *r = data;
+    r->timer = 0;
+    g_dbus_connection_call(r->bus, r->owner, "/com/canonical/AppMenu/Registrar",
         "org.freedesktop.DBus.Introspectable", "Introspect", NULL, G_VARIANT_TYPE("(s)"),
-        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, e->probe, registrar_ready, g_object_ref(e->probe));
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, r->probe, registrar_ready, g_object_ref(r->probe));
     return G_SOURCE_REMOVE;
 }
 
 static void appeared(GDBusConnection *bus, const char *name, const char *owner, gpointer data)
 {
-    Export *e = data;
-    clear_registrar(e);
-    e->owner = g_strdup(owner);
-    e->probe = g_cancellable_new();
-    g_object_set_data(G_OBJECT(e->probe), KEY, e);
-    probe_registrar(e);
-    visibility(e);
+    Registrar *r = data;
+    clear_registrar(r);
+    r->owner = g_strdup(owner);
+    r->probe = g_cancellable_new();
+    g_object_set_data(G_OBJECT(r->probe), KEY, r);
+    probe_registrar(r);
+    registrar_status(r, FALSE);
 }
 
 static void vanished(GDBusConnection *bus, const char *name, gpointer data)
 {
-    Export *e = data;
-    clear_registrar(e);
-    visibility(e);
+    Registrar *r = data;
+    clear_registrar(r);
+    registrar_status(r, FALSE);
+}
+
+static void watch_registrar(Export *e)
+{
+    Registrar *r = g_object_get_data(G_OBJECT(e->bus), KEY "-registrar");
+    if (!r) {
+        r = g_new0(Registrar, 1);
+        r->bus = e->bus;
+        r->subscribers = g_ptr_array_new();
+        g_object_set_data(G_OBJECT(r->bus), KEY "-registrar", r);
+        r->watch = g_bus_watch_name_on_connection(r->bus, REGISTRAR,
+            G_BUS_NAME_WATCHER_FLAGS_NONE, appeared, vanished, r, NULL);
+    }
+    e->registrar = r;
+    g_ptr_array_add(r->subscribers, e->pending);
+}
+
+static void unwatch_registrar(Export *e)
+{
+    Registrar *r = e->registrar;
+    if (!r) return;
+    e->registrar = NULL;
+    g_ptr_array_remove_fast(r->subscribers, e->pending);
+    if (r->subscribers->len) return;
+    g_object_set_data(G_OBJECT(r->bus), KEY "-registrar", NULL);
+    g_bus_unwatch_name(r->watch);
+    clear_registrar(r);
+    g_ptr_array_unref(r->subscribers);
+    g_free(r);
 }
 
 static gboolean verify(gpointer data);
@@ -1069,8 +1122,7 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
     GdkDisplay *display = gtk_widget_get_display(e->bar);
     e->registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
     wl_registry_add_listener(e->registry, &listener, e);
-    e->watch = g_bus_watch_name_on_connection(e->bus, REGISTRAR,
-        G_BUS_NAME_WATCHER_FLAGS_NONE, appeared, vanished, e, NULL);
+    watch_registrar(e);
 }
 
 static void cleanup(gpointer data)
@@ -1079,12 +1131,11 @@ static void cleanup(gpointer data)
     /* Removing a controller does not disconnect it if another owner keeps it. */
     g_signal_handlers_disconnect_by_data(e->keys, e);
     g_object_set_data(G_OBJECT(e->pending), KEY, NULL);
+    unwatch_registrar(e);
     g_cancellable_cancel(e->pending);
     g_object_unref(e->pending);
     if (e->verify) g_source_remove(e->verify);
     if (e->idle) g_source_remove(e->idle);
-    if (e->watch) g_bus_unwatch_name(e->watch);
-    clear_registrar(e);
     if (e->menu) org_kde_kwin_appmenu_release(e->menu);
     if (e->registry) wl_registry_destroy(e->registry);
     g_signal_handlers_disconnect_by_data(e->window, e);
