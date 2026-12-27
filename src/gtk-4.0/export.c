@@ -917,9 +917,11 @@ static void icon_ready(GObject *source, GAsyncResult *result, gpointer data)
     if (!png) return;
     IconRequest *request = g_task_get_task_data(task);
     g_autoptr(GObject) item = g_weak_ref_get(&request->item);
-    if (item)
+    if (item) {
         dbusmenu_menuitem_property_set_variant(DBUSMENU_MENUITEM(item), "icon-data",
             g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, png, TRUE));
+        dbusmenu_menuitem_property_set_bool(DBUSMENU_MENUITEM(item), "icon-visible", TRUE);
+    }
 }
 
 static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
@@ -932,6 +934,7 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
         const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
         if (!names || !names[0]) return;
         dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
+        dbusmenu_menuitem_property_set_bool(item, "icon-visible", TRUE);
         GtkIconTheme *theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(bar));
         /* Avoid exporting GTK's missing-image placeholder. */
         while (*names && !gtk_icon_theme_has_icon(theme, *names)) names++;
