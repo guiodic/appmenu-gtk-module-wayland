@@ -70,6 +70,34 @@ static void drain_icons(GCancellable *cancel)
     g_weak_ref_clear(&ref);
 }
 
+static void check_icon_limits(GtkWidget *bar)
+{
+    IconLayout layout = { .cancel = g_cancellable_new() };
+    DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+    g_autoptr(GBytes) bytes = g_bytes_new_take(g_malloc0(MAX_ICON_BYTES + 1), MAX_ICON_BYTES + 1);
+    g_autoptr(GIcon) icon = g_bytes_icon_new(bytes);
+    g_autoptr(GVariant) oversized = g_icon_serialize(icon);
+    export_icon(bar, item, oversized, 1, &layout);
+    g_assert_cmpuint(layout.requests, ==, 0);
+
+    g_autoptr(GBytes) part = g_bytes_new_from_bytes(bytes, 0, MAX_ICON_BYTES);
+    g_autoptr(GIcon) valid_size = g_bytes_icon_new(part);
+    g_autoptr(GVariant) serialized = g_icon_serialize(valid_size);
+    for (guint i = 0; i <= MAX_LAYOUT_ICON_BYTES / MAX_ICON_BYTES; i++)
+        export_icon(bar, item, serialized, 1, &layout);
+    g_assert_cmpuint(layout.embedded_bytes, ==, MAX_LAYOUT_ICON_BYTES);
+    g_assert_cmpuint(layout.requests, ==, MAX_LAYOUT_ICON_BYTES / MAX_ICON_BYTES);
+    layout.embedded_bytes = 0;
+    layout.requests = MAX_ICON_REQUESTS - 1;
+    export_icon(bar, item, serialized, 1, &layout);
+    export_icon(bar, item, serialized, 1, &layout);
+    g_assert_cmpuint(layout.requests, ==, MAX_ICON_REQUESTS);
+    g_assert_cmpuint(layout.embedded_bytes, ==, MAX_ICON_BYTES);
+    g_cancellable_cancel(layout.cancel);
+    drain_icons(layout.cancel);
+    g_object_unref(item);
+}
+
 static void check_icons(GtkWidget *bar, int scale)
 {
     g_autoptr(GFileIOStream) output = NULL;
@@ -84,26 +112,26 @@ static void check_icons(GtkWidget *bar, int scale)
     g_autoptr(GIcon) icon = g_file_icon_new(file);
     g_autoptr(GVariant) serialized = g_icon_serialize(icon);
     DbusmenuMenuitem *item = dbusmenu_menuitem_new();
-    g_autoptr(GCancellable) cancel = g_cancellable_new();
-    export_icon(bar, item, serialized, scale, cancel);
-    drain_icons(g_steal_pointer(&cancel));
+    IconLayout layout = { .cancel = g_cancellable_new() };
+    export_icon(bar, item, serialized, scale, &layout);
+    drain_icons(g_steal_pointer(&layout.cancel));
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
     g_assert_true(g_file_delete(file, NULL, NULL));
 
     g_autoptr(GVariant) embedded = g_icon_serialize(G_ICON(source));
-    cancel = g_cancellable_new();
-    export_icon(bar, item, embedded, scale, cancel);
-    g_cancellable_cancel(cancel);
-    drain_icons(g_steal_pointer(&cancel));
+    layout = (IconLayout){ .cancel = g_cancellable_new() };
+    export_icon(bar, item, embedded, scale, &layout);
+    g_cancellable_cancel(layout.cancel);
+    drain_icons(g_steal_pointer(&layout.cancel));
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
 
-    cancel = g_cancellable_new();
+    layout = (IconLayout){ .cancel = g_cancellable_new() };
     DbusmenuMenuitem *removed = dbusmenu_menuitem_new();
-    export_icon(bar, removed, embedded, scale, cancel);
+    export_icon(bar, removed, embedded, scale, &layout);
     g_object_unref(removed);
-    export_icon(bar, item, embedded, scale, cancel);
+    export_icon(bar, item, embedded, scale, &layout);
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
-    drain_icons(g_steal_pointer(&cancel));
+    drain_icons(g_steal_pointer(&layout.cancel));
     GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
     g_assert_nonnull(data);
     g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
@@ -161,6 +189,7 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
+    check_icon_limits(e->bar);
     check_icons(e->bar, 1);
     check_icons(e->bar, 2);
     g_assert_true(e->complete);

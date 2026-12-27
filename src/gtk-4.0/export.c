@@ -13,6 +13,18 @@ typedef struct {
     gboolean ready;
 } Registrar;
 
+/* A single layout can contain many copies of an imported icon. Bound work
+ * for the whole traversal, including all submenus, before starting tasks. */
+#define MAX_ICON_REQUESTS 128
+#define MAX_ICON_BYTES (1024 * 1024)
+#define MAX_LAYOUT_ICON_BYTES (8 * MAX_ICON_BYTES)
+
+typedef struct {
+    GCancellable *cancel;
+    guint requests;
+    gsize embedded_bytes;
+} IconLayout;
+
 typedef struct {
     GtkWidget *bar;
     GtkWidget *probe_anchor, *probe_menu, *probe_rows;
@@ -22,7 +34,8 @@ typedef struct {
     DbusmenuMenuitem *root;
     GtkEventController *keys;
     GDBusConnection *bus;
-    GCancellable *pending, *icons;
+    GCancellable *pending;
+    IconLayout icons;
     Registrar *registrar;
     char *path;
     GPtrArray *models, *edits, *submenus, *previous;
@@ -400,8 +413,8 @@ static void observe(Export *e, GObject *obj, const char *signal)
 /* A window can also be an observed action group. Keep its unmap handler. */
 static void disconnect_models(Export *e)
 {
-    if (e->icons) g_cancellable_cancel(e->icons);
-    g_clear_object(&e->icons);
+    if (e->icons.cancel) g_cancellable_cancel(e->icons.cancel);
+    g_clear_object(&e->icons.cancel);
     for (guint i = 0; i < e->models->len; i++)
         g_signal_handlers_disconnect_by_func(e->models->pdata[i], schedule, e);
     g_ptr_array_set_size(e->models, 0);
@@ -949,17 +962,22 @@ static void icon_ready(GObject *source, GAsyncResult *result, gpointer data)
 }
 
 static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
-                        int scale, GCancellable *cancel)
+                        int scale, IconLayout *layout)
 {
+    /* Allow space for the GIcon variant wrapper. Check the exact payload below. */
+    if (g_variant_get_size(serialized) > MAX_ICON_BYTES + 64) return;
     g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
     const int size = 16;
     gboolean symbolic = FALSE;
 
-    if (G_IS_THEMED_ICON(icon)) {
-        const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
-        if (!names || !names[0]) return;
+    const char *const *names = G_IS_THEMED_ICON(icon)
+        ? g_themed_icon_get_names(G_THEMED_ICON(icon)) : NULL;
+    if (names && names[0]) {
         dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
         dbusmenu_menuitem_property_set_bool(item, "icon-visible", TRUE);
+    }
+    if (layout->requests >= MAX_ICON_REQUESTS) return;
+    if (names && names[0]) {
         GtkIconTheme *theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(bar));
         /* Avoid exporting GTK's missing-image placeholder. */
         while (*names && !gtk_icon_theme_has_icon(theme, *names)) names++;
@@ -975,10 +993,16 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
         /* A menu model can be imported. Never open a path supplied by it. */
         GFile *resource = g_file_icon_get_file(G_FILE_ICON(icon));
         if (!g_file_has_uri_scheme(resource, "resource")) return;
-    } else if (!G_IS_BYTES_ICON(icon)) {
+    } else if (G_IS_BYTES_ICON(icon)) {
+        gsize bytes = g_bytes_get_size(g_bytes_icon_get_bytes(G_BYTES_ICON(icon)));
+        if (bytes > MAX_ICON_BYTES || bytes > MAX_LAYOUT_ICON_BYTES - layout->embedded_bytes)
+            return;
+        layout->embedded_bytes += bytes;
+    } else {
         return;
     }
 
+    layout->requests++;
     IconRequest *request = g_new0(IconRequest, 1);
     g_weak_ref_init(&request->item, item);
     request->source = g_steal_pointer(&icon);
@@ -991,7 +1015,7 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
         gtk_style_context_get_color(gtk_widget_get_style_context(bar), &request->foreground);
 #endif
     }
-    g_autoptr(GTask) task = g_task_new(NULL, cancel, icon_ready, NULL);
+    g_autoptr(GTask) task = g_task_new(NULL, layout->cancel, icon_ready, NULL);
     g_task_set_task_data(task, request, free_icon_request);
     g_task_set_priority(task, G_PRIORITY_LOW);
     g_task_run_in_thread(task, load_icon);
@@ -1058,7 +1082,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         g_autoptr(GVariant) serialized =
             g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ICON, NULL);
         if (serialized)
-            export_icon(e->bar, item, serialized, gtk_widget_get_scale_factor(e->bar), e->icons);
+            export_icon(e->bar, item, serialized, gtk_widget_get_scale_factor(e->bar), &e->icons);
         if (sub) {
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
             append_model(e, item, sub, depth + 1, ns ? ns : prefix,
@@ -1127,7 +1151,7 @@ static gboolean rebuild(gpointer data)
     Export *e = data;
     e->idle = 0;
     disconnect_models(e);
-    e->icons = g_cancellable_new();
+    e->icons = (IconLayout){ .cancel = g_cancellable_new() };
     gpointer groups[] = {e->window, gtk_window_get_application(e->window)};
     for (guint i = 0; i < G_N_ELEMENTS(groups); i++) {
         if (!G_IS_ACTION_GROUP(groups[i])) continue;
