@@ -85,8 +85,41 @@ int main(void)
     e->hidden = FALSE;
     submenu_event(headings->data, "closed", NULL, 0, G_OBJECT(e->pending));
     g_assert_true(is_open(G_ACTION(lazy)));
-    gtk_window_destroy(e->window);
     gtk_window_destroy(exports[1]->window);
     g_assert_false(is_open(G_ACTION(lazy)));
+    /* Identical sibling headings must keep separate IDs and open states.
+     * Remove the first heading with either the first or the second open. */
+    g_menu_remove_all(model);
+    g_menu_append_item(model, item);
+    wait_for_idle();
+    for (int open = 0; open < 2; open++) {
+        GList *before = dbusmenu_menuitem_get_children(e->root);
+        int survivor = dbusmenu_menuitem_get_id(before->data);
+        g_menu_prepend_item(model, item);
+        wait_for_idle();
+        GList *pair = dbusmenu_menuitem_get_children(e->root);
+        g_assert_cmpint(dbusmenu_menuitem_get_id(pair->next->data), ==, survivor);
+        about_to_show(g_list_nth_data(pair, open), G_OBJECT(e->pending));
+        g_assert_true(is_open(G_ACTION(lazy)));
+        g_menu_remove(model, 0);
+        wait_for_idle();
+        DbusmenuMenuitem *remaining = dbusmenu_menuitem_get_children(e->root)->data;
+        g_assert_cmpint(dbusmenu_menuitem_get_id(remaining), ==, survivor);
+        g_assert_cmpint(is_open(G_ACTION(lazy)), ==, open == 1);
+        submenu_event(remaining, "closed", NULL, 0, G_OBJECT(e->pending));
+        g_assert_false(is_open(G_ACTION(lazy)));
+    }
+    /* Both edits arrive before the idle rebuild. The replacement is new. */
+    DbusmenuMenuitem *old = dbusmenu_menuitem_get_children(e->root)->data;
+    int old_id = dbusmenu_menuitem_get_id(old);
+    about_to_show(old, G_OBJECT(e->pending));
+    g_assert_true(is_open(G_ACTION(lazy)));
+    g_menu_remove(model, 0);
+    g_menu_append_item(model, item);
+    wait_for_idle();
+    DbusmenuMenuitem *replacement = dbusmenu_menuitem_get_children(e->root)->data;
+    g_assert_cmpint(dbusmenu_menuitem_get_id(replacement), !=, old_id);
+    g_assert_false(is_open(G_ACTION(lazy)));
+    gtk_window_destroy(e->window);
     return 0;
 }

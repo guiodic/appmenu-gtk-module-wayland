@@ -511,6 +511,8 @@ static gpointer action_group(Export *e, const char *name)
 typedef struct {
     GMenuModel *model;
     GAction *action;
+    GMenuModel *source;
+    int index;
     int id, parent;
     gboolean open;
 } Submenu;
@@ -537,9 +539,24 @@ static void set_open(Submenu *sub, gboolean open)
     change_open_count(action, open);
 }
 
+/* A model and action can be shared by sibling headings. Follow the
+ * source row through every edit, including edits coalesced into one rebuild.
+ * A removed row must never match a new one inserted at the same position. */
+static void heading_changed(GMenuModel *source, int position, int removed,
+                            int added, Submenu *sub)
+{
+    if (sub->index < position) return;
+    if (sub->index < position + removed)
+        sub->index = -1;
+    else
+        sub->index += added - removed;
+}
+
 static void free_submenu(gpointer data)
 {
     Submenu *sub = data;
+    g_signal_handlers_disconnect_by_func(sub->source, heading_changed, sub);
+    g_object_unref(sub->source);
     set_open(sub, FALSE);
     g_clear_object(&sub->action);
     g_object_unref(sub->model);
@@ -593,8 +610,8 @@ static gboolean submenu_event(DbusmenuMenuitem *item, const char *event,
 
 /* Clients keep the original ID from AboutToShow through closed, even
  * when populating a lazy menu causes a complete layout rebuild. */
-static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *model,
-                                     const char *name)
+static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *source,
+                                     int index, GMenuModel *model, const char *name)
 {
     GAction *action = NULL;
     if (name) {
@@ -610,7 +627,8 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *model,
     Submenu *sub = NULL;
     for (guint i = 0; i < e->previous->len; i++) {
         Submenu *old = e->previous->pdata[i];
-        if (old->parent == parent && old->model == model && old->action == action) {
+        if (old->parent == parent && old->source == source && old->index == index &&
+            old->model == model && old->action == action) {
             sub = g_ptr_array_steal_index(e->previous, i);
             break;
         }
@@ -621,6 +639,9 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *model,
     } else {
         item = dbusmenu_menuitem_new();
         sub = g_new0(Submenu, 1);
+        sub->source = g_object_ref(source);
+        sub->index = index;
+        g_signal_connect(source, "items-changed", G_CALLBACK(heading_changed), sub);
         sub->model = g_object_ref(model);
         sub->parent = parent;
         sub->id = dbusmenu_menuitem_get_id(item);
@@ -800,7 +821,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, "submenu");
         g_autofree char *lazy = qualified_name(model, i, "submenu-action", prefix);
         DbusmenuMenuitem *item = sub
-            ? submenu_item(e, parent_id, sub, lazy)
+            ? submenu_item(e, parent_id, model, i, sub, lazy)
             : dbusmenu_menuitem_new();
         dbusmenu_menuitem_property_set(item, "label", label);
         g_autoptr(GVariant) serialized =
