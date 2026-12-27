@@ -17,6 +17,11 @@ static gboolean is_open(GAction *action)
     return g_variant_get_boolean(state);
 }
 
+static void count_activation(GSimpleAction *action, GVariant *parameter, guint *count)
+{
+    (*count)++;
+}
+
 static void check_registrar_limit(void)
 {
     const char *xml = "<node><interface name='" REGISTRAR "'>"
@@ -134,6 +139,20 @@ int main(void)
     DbusmenuMenuitem *replacement = dbusmenu_menuitem_get_children(e->root)->data;
     g_assert_cmpint(dbusmenu_menuitem_get_id(replacement), !=, old_id);
     g_assert_false(is_open(G_ACTION(lazy)));
+    guint calls = 0;
+    g_signal_connect(test, "activate", G_CALLBACK(count_activation), &calls);
+    DbusmenuMenuitem *command = g_object_ref(dbusmenu_menuitem_get_children(replacement)->data);
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 1);
+    g_menu_remove_all(empty);
+    /* The action still exists, but its menu item is already gone. */
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 1);
+    g_menu_append(empty, "Loaded", "app.test");
+    wait_for_idle();
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 1);
+    g_object_unref(command);
     gtk_window_destroy(e->window);
     return 0;
 }

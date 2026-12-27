@@ -273,7 +273,13 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
 {
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->widget);
     Export *e = widget ? g_object_get_data(G_OBJECT(widget), KEY) : NULL;
-    if (!e) return;
+    /* A queued rebuild retires this layout immediately. A client may also
+     * retain an old item across a rebuild or a remap of the same bar. */
+    if (!e || e->idle || !e->root) return;
+    DbusmenuMenuitem *root = item;
+    while (dbusmenu_menuitem_get_parent(root))
+        root = dbusmenu_menuitem_get_parent(root);
+    if (root != e->root) return;
     GtkWidget *target = !a->target && editing_action(a->name)
         ? edit_target(e->window, a->name) : widget;
     if (!target || (!a->target && editing_action(a->name) && !edit_enabled(target, a->name))) return;
