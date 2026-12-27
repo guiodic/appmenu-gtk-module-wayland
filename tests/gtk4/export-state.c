@@ -155,6 +155,12 @@ int main(void)
         about_to_show(g_list_nth_data(pair, open), G_OBJECT(e->pending));
         g_assert_true(is_open(G_ACTION(lazy)));
         g_menu_remove(model, 0);
+        if (open) {
+            submenu_event(pair->next->data, "closed", NULL, 0, G_OBJECT(e->pending));
+            about_to_show(pair->data, G_OBJECT(e->pending));
+            g_assert_false(is_open(G_ACTION(lazy)));
+            about_to_show(pair->next->data, G_OBJECT(e->pending));
+        }
         wait_for_idle();
         DbusmenuMenuitem *remaining = dbusmenu_menuitem_get_children(e->root)->data;
         g_assert_cmpint(dbusmenu_menuitem_get_id(remaining), ==, survivor);
@@ -178,14 +184,17 @@ int main(void)
     DbusmenuMenuitem *command = g_object_ref(dbusmenu_menuitem_get_children(replacement)->data);
     g_signal_emit_by_name(command, "item-activated", 0u);
     g_assert_cmpuint(calls, ==, 1);
+    g_menu_prepend(empty, "Unrelated", "app.test");
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 2);
     g_menu_remove_all(empty);
     /* The action still exists, but its menu item is already gone. */
     g_signal_emit_by_name(command, "item-activated", 0u);
-    g_assert_cmpuint(calls, ==, 1);
+    g_assert_cmpuint(calls, ==, 2);
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     g_signal_emit_by_name(command, "item-activated", 0u);
-    g_assert_cmpuint(calls, ==, 1);
+    g_assert_cmpuint(calls, ==, 2);
     g_object_unref(command);
 
     /* Changing sensitivity alone must preserve both command IDs. */

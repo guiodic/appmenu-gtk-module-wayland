@@ -37,7 +37,51 @@ typedef struct {
     struct org_kde_kwin_appmenu *menu;
 } Export;
 
+/* A command remains usable between a model edit and the idle rebuild
+ * only if its source row and every enclosing link survived the edit. */
+typedef struct MenuRow {
+    struct MenuRow *parent;
+    GMenuModel *source;
+    int index;
+} MenuRow;
+
+static void row_changed(GMenuModel *source, int position, int removed, int added, MenuRow *row)
+{
+    if (row->index < position) return;
+    if (row->index < position + removed)
+        row->index = -1;
+    else
+        row->index += added - removed;
+}
+
+static MenuRow *track_row(MenuRow *parent, GMenuModel *source, int index)
+{
+    MenuRow *row = g_rc_box_new0(MenuRow);
+    if (parent) row->parent = g_rc_box_acquire(parent);
+    row->source = g_object_ref(source);
+    row->index = index;
+    g_signal_connect(source, "items-changed", G_CALLBACK(row_changed), row);
+    return row;
+}
+
+static void row_clear(gpointer data)
+{
+    MenuRow *row = data;
+    g_signal_handlers_disconnect_by_func(row->source, row_changed, row);
+    g_object_unref(row->source);
+    if (row->parent) g_rc_box_release_full(row->parent, row_clear);
+}
+
+static gboolean row_current(Export *e, MenuRow *row)
+{
+    for (; row->index >= 0; row = row->parent)
+        if (!row->parent)
+            return row->source == gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(e->bar));
+    return FALSE;
+}
+
 typedef struct {
+    MenuRow *row;
     GWeakRef widget;
     char *name;
     GVariant *target;
@@ -47,6 +91,7 @@ typedef struct {
 static void free_action(gpointer data, GClosure *closure)
 {
     Action *a = data;
+    g_rc_box_release_full(a->row, row_clear);
     g_weak_ref_clear(&a->widget);
     g_free(a->name);
     g_clear_pointer(&a->target, g_variant_unref);
@@ -304,9 +349,7 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
 {
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->widget);
     Export *e = widget ? g_object_get_data(G_OBJECT(widget), KEY) : NULL;
-    /* A queued rebuild retires this layout immediately. A client may also
-     * retain an old item across a rebuild or a remap of the same bar. */
-    if (!e || e->idle || !e->root) return;
+    if (!e || !e->root || !row_current(e, a->row)) return;
     DbusmenuMenuitem *root = item;
     while (dbusmenu_menuitem_get_parent(root))
         root = dbusmenu_menuitem_get_parent(root);
@@ -533,12 +576,10 @@ static gpointer action_group(Export *e, const char *name)
     return NULL;
 }
 
-typedef struct Submenu {
-    struct Submenu *section; /* Borrowed from the same layout. */
+typedef struct {
+    MenuRow *row;
     GMenuModel *model;
     GAction *action;
-    GMenuModel *source;
-    int index;
     int id, parent;
     gboolean open;
 } Submenu;
@@ -565,24 +606,10 @@ static void set_open(Submenu *sub, gboolean open)
     change_open_count(action, open);
 }
 
-/* A model and action can be shared by sibling headings. Follow the
- * source row through every edit, including edits coalesced into one rebuild.
- * A removed row must never match a new one inserted at the same position. */
-static void heading_changed(GMenuModel *source, int position, int removed,
-                            int added, Submenu *sub)
-{
-    if (sub->index < position) return;
-    if (sub->index < position + removed)
-        sub->index = -1;
-    else
-        sub->index += added - removed;
-}
-
 static void free_submenu(gpointer data)
 {
     Submenu *sub = data;
-    g_signal_handlers_disconnect_by_func(sub->source, heading_changed, sub);
-    g_object_unref(sub->source);
+    g_rc_box_release_full(sub->row, row_clear);
     set_open(sub, FALSE);
     g_clear_object(&sub->action);
     g_object_unref(sub->model);
@@ -596,6 +623,7 @@ static gboolean about_to_show(DbusmenuMenuitem *item, GObject *token)
     for (guint i = 0; i < e->submenus->len; i++) {
         Submenu *sub = e->submenus->pdata[i];
         if (sub->id != dbusmenu_menuitem_get_id(item)) continue;
+        if (!row_current(e, sub->row)) return FALSE;
         set_open(sub, TRUE);
         e = g_object_get_data(token, KEY);
         return e && e->idle;
@@ -638,14 +666,14 @@ static gboolean submenu_event(DbusmenuMenuitem *item, const char *event,
 /* Keep section occurrences in the same pre-order list as headings.
  * Sections have no D-Bus ID, but their stable addresses distinguish paths
  * through shared models. Old records live until the entire rebuild ends. */
-static Submenu *track_link(Export *e, int parent, Submenu *section, GMenuModel *source,
+static Submenu *track_link(Export *e, int parent, MenuRow *path, GMenuModel *source,
                            int index, GMenuModel *model, GAction *action, gboolean is_section)
 {
     Submenu *sub = NULL;
     for (guint i = 0; i < e->previous->len; i++) {
         Submenu *old = e->previous->pdata[i];
-        if (old->parent == parent && old->section == section && (!old->id) == is_section &&
-            old->source == source && old->index == index &&
+        if (old->parent == parent && old->row->parent == path && (!old->id) == is_section &&
+            old->row->source == source && old->row->index == index &&
             old->model == model && old->action == action) {
             sub = g_ptr_array_steal_index(e->previous, i);
             break;
@@ -653,12 +681,9 @@ static Submenu *track_link(Export *e, int parent, Submenu *section, GMenuModel *
     }
     if (!sub) {
         sub = g_new0(Submenu, 1);
-        sub->source = g_object_ref(source);
-        sub->index = index;
-        g_signal_connect(source, "items-changed", G_CALLBACK(heading_changed), sub);
+        sub->row = track_row(path, source, index);
         sub->model = g_object_ref(model);
         sub->parent = parent;
-        sub->section = section;
         if (action) sub->action = g_object_ref(action);
     }
     g_ptr_array_add(e->submenus, sub);
@@ -667,7 +692,7 @@ static Submenu *track_link(Export *e, int parent, Submenu *section, GMenuModel *
 
 /* Clients keep the original ID from AboutToShow through closed, even
  * when populating a lazy menu causes a complete layout rebuild. */
-static DbusmenuMenuitem *submenu_item(Export *e, int parent, Submenu *section,
+static DbusmenuMenuitem *submenu_item(Export *e, int parent, MenuRow **path,
                                      GMenuModel *source, int index, GMenuModel *model, const char *name)
 {
     GAction *action = NULL;
@@ -681,7 +706,8 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, Submenu *section,
             e->complete = FALSE;
         }
     }
-    Submenu *sub = track_link(e, parent, section, source, index, model, action, FALSE);
+    Submenu *sub = track_link(e, parent, *path, source, index, model, action, FALSE);
+    *path = sub->row;
     DbusmenuMenuitem *item = sub->id ? dbusmenu_menuitem_new_with_id(sub->id)
                                     : dbusmenu_menuitem_new();
     sub->id = dbusmenu_menuitem_get_id(item);
@@ -692,9 +718,10 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, Submenu *section,
 }
 
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
-                        int index, char *name, GtkWidget *row)
+                        int index, char *name, GtkWidget *row, MenuRow *path)
 {
     Action *a = g_new0(Action, 1);
+    a->row = track_row(path, model, index);
     g_weak_ref_init(&a->widget, e->bar);
     a->name = name;
     a->target = g_menu_model_get_item_attribute_value(model, index, "target", NULL);
@@ -765,7 +792,7 @@ static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char 
 typedef struct {
     guint count;
     gboolean separator;
-    Submenu *section;
+    MenuRow *path;
 } SectionState;
 
 static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
@@ -785,7 +812,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
             /* Defer separators until a visible child is actually emitted. */
             SectionState nested = {
                 .count = state->count, .separator = TRUE,
-                .section = track_link(e, parent_id, state->section, model, i, section, NULL, TRUE)
+                .path = track_link(e, parent_id, state->path, model, i, section, NULL, TRUE)->row
             };
             append_model(e, parent, section, depth + 1, ns ? ns : prefix,
                          parent_id, &nested);
@@ -821,8 +848,9 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         state->count++;
         g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, "submenu");
         g_autofree char *lazy = qualified_name(model, i, "submenu-action", prefix);
+        SectionState child = { .path = state->path };
         DbusmenuMenuitem *item = sub
-            ? submenu_item(e, parent_id, state->section, model, i, sub, lazy)
+            ? submenu_item(e, parent_id, &child.path, model, i, sub, lazy)
             : dbusmenu_menuitem_new();
         dbusmenu_menuitem_property_set(item, "label", label);
         g_autoptr(GVariant) serialized =
@@ -838,10 +866,10 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         if (sub) {
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
             append_model(e, item, sub, depth + 1, ns ? ns : prefix,
-                         dbusmenu_menuitem_get_id(item), &(SectionState){0});
+                         dbusmenu_menuitem_get_id(item), &child);
         } else if (name) {
             e->commands++;
-            bind_action(e, item, model, i, g_steal_pointer(&name), row);
+            bind_action(e, item, model, i, g_steal_pointer(&name), row, state->path);
         } else {
             if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 no action %s\n", label);
             e->complete = FALSE;
