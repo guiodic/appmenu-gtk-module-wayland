@@ -157,11 +157,17 @@ static void check_icons(GtkWidget *bar, int scale)
 
     layout = (IconLayout){ .cancel = g_cancellable_new() };
     DbusmenuMenuitem *removed = dbusmenu_menuitem_new();
+    GWeakRef weak;
+    g_weak_ref_init(&weak, removed);
     export_icon(bar, removed, embedded, scale, &layout);
     g_object_unref(removed);
+    /* A strong task reference would keep the row alive until dispatch. */
+    g_assert_null(g_weak_ref_get(&weak));
     export_icon(bar, item, embedded, scale, &layout);
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
     drain_icons(g_steal_pointer(&layout.cancel));
+    g_assert_null(g_weak_ref_get(&weak));
+    g_weak_ref_clear(&weak);
     GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
     g_assert_nonnull(data);
     g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
