@@ -989,6 +989,21 @@ static guint retry_delay(guint *attempt)
 
 static gboolean probe_registrar(gpointer data);
 
+/* Bound XML parsing on the GTK thread, including the cost of building
+ * the introspection tree. The D-Bus reply has already been received. */
+#define MAX_REGISTRAR_XML (256u * 1024u)
+
+static gboolean registrar_has_api(GVariant *reply)
+{
+    g_autoptr(GVariant) value = g_variant_get_child_value(reply, 0);
+    gsize length;
+    const char *xml = g_variant_get_string(value, &length);
+    if (length > MAX_REGISTRAR_XML) return FALSE;
+    g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, NULL);
+    GDBusInterfaceInfo *api = node ? g_dbus_node_info_lookup_interface(node, REGISTRAR) : NULL;
+    return api && g_dbus_interface_info_lookup_method(api, "GetMenuForWindow");
+}
+
 /* Ownership alone is insufficient. Check the unique owner's API without
  * assuming that a Wayland surface has an X11 ID. This is a readiness
  * check, not authentication of other processes on the session bus. */
@@ -998,16 +1013,10 @@ static void registrar_ready(GObject *bus, GAsyncResult *result, gpointer data)
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, NULL);
     Export *e = g_object_get_data(G_OBJECT(token), KEY);
     if (!e) return;
-    if (reply) {
-        const char *xml;
-        g_variant_get(reply, "(&s)", &xml);
-        g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, NULL);
-        GDBusInterfaceInfo *api = node ? g_dbus_node_info_lookup_interface(node, REGISTRAR) : NULL;
-        if (api && g_dbus_interface_info_lookup_method(api, "GetMenuForWindow")) {
-            e->registrar = TRUE;
-            visibility(e);
-            return;
-        }
+    if (reply && registrar_has_api(reply)) {
+        e->registrar = TRUE;
+        visibility(e);
+        return;
     }
     /* Plasma registers its service name just before exporting the object. */
     e->probe_timer = g_timeout_add(retry_delay(&e->probe_attempts), probe_registrar, e);

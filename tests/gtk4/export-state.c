@@ -17,8 +17,22 @@ static gboolean is_open(GAction *action)
     return g_variant_get_boolean(state);
 }
 
+static void check_registrar_limit(void)
+{
+    const char *xml = "<node><interface name='" REGISTRAR "'>"
+                      "<method name='GetMenuForWindow'/></interface></node>";
+    g_autoptr(GString) padded = g_string_new(xml);
+    while (padded->len < MAX_REGISTRAR_XML) g_string_append_c(padded, ' ');
+    g_autoptr(GVariant) limit = g_variant_ref_sink(g_variant_new("(s)", padded->str));
+    g_assert_true(registrar_has_api(limit));
+    g_string_append_c(padded, ' ');
+    g_autoptr(GVariant) over = g_variant_ref_sink(g_variant_new("(s)", padded->str));
+    g_assert_false(registrar_has_api(over));
+}
+
 int main(void)
 {
+    check_registrar_limit();
     gtk_init();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
