@@ -467,8 +467,12 @@ static GtkWidget *probe_action(Export *e, const char *name, GVariant *target)
         return NULL;
     }
     if (row == last) return NULL;
-    observe(e, G_OBJECT(row), "notify::sensitive");
     return row;
+}
+
+static void probe_sensitive_changed(GtkWidget *row, GParamSpec *spec, DbusmenuMenuitem *item)
+{
+    dbusmenu_menuitem_property_set_bool(item, "enabled", gtk_widget_get_sensitive(row));
 }
 
 static void probe_active_changed(GtkWidget *row, GParamSpec *spec, DbusmenuMenuitem *item)
@@ -686,7 +690,8 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         gboolean has_shortcut = window_shortcut(e->window, item, a);
         a->fallback = TRUE;
         if (row) {
-            dbusmenu_menuitem_property_set_bool(item, "enabled", gtk_widget_get_sensitive(row));
+            probe_sensitive_changed(row, NULL, item);
+            g_signal_connect_object(row, "notify::sensitive", G_CALLBACK(probe_sensitive_changed), item, 0);
             bind_probe_state(e, row, item);
             if (!has_shortcut) shortcut(gtk_window_get_application(e->window), item, a);
             return;
@@ -752,7 +757,12 @@ static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char 
     gpointer group = action_group(e, name);
     gboolean enabled;
     const GVariantType *parameter;
-    if (row) return disabled && !gtk_widget_get_sensitive(row);
+    if (row) {
+        /* Only action-disabled changes the structure on sensitivity updates.
+         * Observe even when the row is currently omitted. */
+        if (disabled) observe(e, G_OBJECT(row), "notify::sensitive");
+        return disabled && !gtk_widget_get_sensitive(row);
+    }
     if (!G_IS_ACTION_GROUP(group)) {
         if (!e->probe_rows) e->complete = FALSE;
         return TRUE;

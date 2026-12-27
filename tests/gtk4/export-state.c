@@ -153,6 +153,26 @@ int main(void)
     g_signal_emit_by_name(command, "item-activated", 0u);
     g_assert_cmpuint(calls, ==, 1);
     g_object_unref(command);
+
+    /* Changing sensitivity alone must preserve both command IDs. */
+    g_autoptr(GSimpleActionGroup) group = g_simple_action_group_new();
+    g_autoptr(GSimpleAction) local = g_simple_action_new("local", NULL);
+    g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(local));
+    gtk_widget_insert_action_group(GTK_WIDGET(e->window), "tools", G_ACTION_GROUP(group));
+    g_menu_append(empty, "Local", "tools.local");
+    wait_for_idle();
+    DbusmenuMenuitem *heading = dbusmenu_menuitem_get_children(e->root)->data;
+    GList *children = dbusmenu_menuitem_get_children(heading);
+    int loaded_id = dbusmenu_menuitem_get_id(children->data);
+    int local_id = dbusmenu_menuitem_get_id(children->next->data);
+    for (int enabled = 0; enabled <= 1; enabled++) {
+        g_simple_action_set_enabled(local, enabled);
+        wait_for_idle();
+        g_assert_nonnull(dbusmenu_menuitem_find_id(e->root, loaded_id));
+        DbusmenuMenuitem *row = dbusmenu_menuitem_find_id(e->root, local_id);
+        g_assert_nonnull(row);
+        g_assert_cmpint(dbusmenu_menuitem_property_get_bool(row, "enabled"), ==, enabled);
+    }
     gtk_window_destroy(e->window);
     return 0;
 }
