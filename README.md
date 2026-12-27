@@ -205,7 +205,9 @@ GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
 The demo menu was reported visible in Material Decoration on Plasma Wayland.
 Only mapped GtkPopoverMenuBar widgets are exported. Hamburger menus are ignored.
 Boolean `win.` and `app.` actions can populate lazy submenus through
-`submenu-action`. The local bar stays visible for empty command trees,
+`submenu-action`. Entries with `hidden-when="action-missing"` or
+`hidden-when="action-disabled"` are omitted from the exported tree while
+the condition holds. The local bar stays visible for empty command trees,
 unsupported submenu actions and unresolved commands. Automatic hiding requires a KWin appmenu
 binding and a registrar advertising GetMenuForWindow. Set `APPMENU4_HIDE=0`
 to keep the local bar visible while exporting.

@@ -74,6 +74,30 @@ static void populate(GSimpleAction *action, GVariant *state, GMenu *menu)
     }
 }
 
+static void toggle_print(GSimpleAction *action, GVariant *parameter, GSimpleAction *print)
+{
+    g_simple_action_set_enabled(print, !g_action_get_enabled(G_ACTION(print)));
+}
+
+static void toggle_tools(GSimpleAction *action, GVariant *parameter, GActionMap *map)
+{
+    gboolean show = !g_action_map_lookup_action(map, "optional");
+    if (show) {
+        g_autoptr(GSimpleAction) optional = g_simple_action_new("optional", NULL);
+        g_simple_action_set_enabled(optional, FALSE);
+        g_action_map_add_action(map, G_ACTION(optional));
+    } else {
+        g_action_map_remove_action(map, "optional");
+    }
+}
+
+static void conditional(GMenu *menu, const char *label, const char *action, const char *rule)
+{
+    g_autoptr(GMenuItem) item = g_menu_item_new(label, action);
+    g_menu_item_set_attribute(item, "hidden-when", "s", rule);
+    g_menu_append_item(menu, item);
+}
+
 static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
 {
     GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
@@ -117,6 +141,20 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     g_menu_append(commands, "Copy", "clipboard.copy");
     g_menu_append(commands, "Cut", "clipboard.cut");
     g_menu_append(commands, "Select All", "selection.select-all");
+    g_autoptr(GSimpleAction) tools = g_simple_action_new("tools", NULL);
+    g_signal_connect_object(tools, "activate", G_CALLBACK(toggle_tools), window, 0);
+    g_action_map_add_action(map, G_ACTION(tools));
+    conditional(commands, "Toggle Tools", "win.tools", "macos-menubar");
+    g_autoptr(GMenu) extra = g_menu_new();
+    conditional(extra, "Copy Selection", "clipboard.copy", "action-disabled");
+    conditional(extra, "Optional", "win.optional", "action-missing");
+    g_autoptr(GSimpleAction) toggle = g_simple_action_new("toggle-print", NULL);
+    g_signal_connect_object(toggle, "activate", G_CALLBACK(toggle_print),
+                            g_action_map_lookup_action(map, "print"), 0);
+    g_action_map_add_action(map, G_ACTION(toggle));
+    g_menu_append(commands, "Toggle Printing", "win.toggle-print");
+    conditional(extra, "Quick Print", "win.print", "action-disabled");
+    g_menu_append_section(commands, NULL, G_MENU_MODEL(extra));
     g_menu_append_submenu(menu, "Commands", G_MENU_MODEL(commands));
 
     g_autoptr(GMenu) view = g_menu_new();

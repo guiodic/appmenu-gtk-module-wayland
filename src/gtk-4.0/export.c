@@ -19,6 +19,7 @@ typedef struct {
     GObject *edit_watch;
     guint verify, retries, idle, watch, global;
     gboolean registrar, hidden, complete;
+    GPtrArray *edit_filters;
     guint commands;
     struct wl_registry *registry;
     struct org_kde_kwin_appmenu *menu;
@@ -121,16 +122,49 @@ static void refresh_edits(Export *e)
     }
 }
 
+static void schedule(Export *e);
+
+typedef struct {
+    gboolean disabled, hidden;
+    char name[];
+} EditFilter;
+
+static gboolean edit_hidden(Export *e, EditFilter *filter)
+{
+    GtkWidget *widget = edit_target(e->window, filter->name);
+    return !widget || (filter->disabled && !edit_enabled(widget, filter->name));
+}
+
+/* Typing should only replace the layout when visibility actually changes. */
+static void check_edit_filters(Export *e)
+{
+    for (guint i = 0; i < e->edit_filters->len; i++) {
+        EditFilter *filter = e->edit_filters->pdata[i];
+        if (filter->hidden != edit_hidden(e, filter)) {
+            schedule(e);
+            break;
+        }
+    }
+}
+
 static void edits_changed(GObject *watch)
 {
-    refresh_edits(g_object_get_data(watch, KEY));
+    Export *e = g_object_get_data(watch, KEY);
+    check_edit_filters(e);
+    refresh_edits(e);
 }
 
 static void watch_edits(Export *e);
 
+static void editor_changed(Export *e)
+{
+    check_edit_filters(e);
+    watch_edits(e);
+}
+
 static void buffer_changed(GObject *watch)
 {
-    watch_edits(g_object_get_data(watch, KEY));
+    editor_changed(g_object_get_data(watch, KEY));
 }
 
 static void watch_edits(Export *e)
@@ -138,7 +172,7 @@ static void watch_edits(Export *e)
     /* A single lifetime object disconnects the old widget and buffer without
      * retaining either of them when focus moves to another editor. */
     g_clear_object(&e->edit_watch);
-    if (!e->edits->len) return;
+    if (!e->edits->len && !e->edit_filters->len) return;
     GObject *watch = e->edit_watch = g_object_new(G_TYPE_OBJECT, NULL);
     g_object_set_data(watch, KEY, e);
     for (GtkWidget *w = gtk_window_get_focus(e->window); w; w = gtk_widget_get_parent(w)) {
@@ -492,39 +526,93 @@ static char *qualified_name(GMenuModel *model, int index, const char *attribute,
     return prefix ? g_strconcat(prefix, ".", name, NULL) : g_steal_pointer(&name);
 }
 
+static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char *name)
+{
+    g_autofree char *rule = NULL;
+    if (!g_menu_model_get_item_attribute(model, index, "hidden-when", "s", &rule))
+        return FALSE;
+    gboolean disabled = g_str_equal(rule, "action-disabled");
+    /* macos-menubar and unknown rules do not apply on Wayland. */
+    if (!disabled && !g_str_equal(rule, "action-missing")) return FALSE;
+    if (!name) return TRUE;
+
+    g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(
+        model, index, G_MENU_ATTRIBUTE_TARGET, NULL);
+    if (editing_action(name) && !target) {
+        EditFilter *filter = g_malloc(sizeof *filter + strlen(name) + 1);
+        strcpy(filter->name, name);
+        filter->disabled = disabled;
+        filter->hidden = edit_hidden(e, filter);
+        g_ptr_array_add(e->edit_filters, filter);
+        return filter->hidden;
+    }
+
+    gpointer group = action_group(e, name);
+    gboolean enabled;
+    const GVariantType *parameter;
+    if (!G_IS_ACTION_GROUP(group)) {
+        /* Private widget groups cannot be queried through GTK's public API. */
+        e->complete = FALSE;
+        return TRUE;
+    }
+    if (!g_action_group_query_action(group, name + 4, &enabled, &parameter,
+                                     NULL, NULL, NULL))
+        return TRUE;
+    if (parameter ? !target || !g_variant_is_of_type(target, parameter) : target != NULL)
+        return TRUE;
+    if (!disabled) return FALSE;
+
+    /* Watch even when no DBusMenu item exists to receive enabled changes. */
+    g_autofree char *signal = g_strconcat("action-enabled-changed::", name + 4, NULL);
+    observe(e, group, signal);
+    return !enabled;
+}
+
+typedef struct {
+    guint count;
+    gboolean separator;
+} SectionState;
+
 static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
-                         guint depth, const char *prefix, int parent_id)
+                         guint depth, const char *prefix, int parent_id,
+                         SectionState *state)
 {
     if (depth > 32) {
         e->complete = FALSE;
         return;
     }
     observe(e, G_OBJECT(model), "items-changed");
-    gboolean after_section = FALSE;
+
     for (int i = 0; i < g_menu_model_get_n_items(model); i++) {
         g_autofree char *ns = qualified_name(model, i, "action-namespace", prefix);
         g_autoptr(GMenuModel) section = g_menu_model_get_item_link(model, i, "section");
-        if (section && !g_menu_model_get_n_items(section)) {
-            observe(e, G_OBJECT(section), "items-changed");
-            continue;
-        }
-        if ((section || after_section) && dbusmenu_menuitem_get_children(parent)) {
-            DbusmenuMenuitem *sep = dbusmenu_menuitem_new();
-            dbusmenu_menuitem_property_set(sep, "type", "separator");
-            dbusmenu_menuitem_child_append(parent, sep);
-            g_object_unref(sep);
-        }
-        after_section = section != NULL;
         if (section) {
-            append_model(e, parent, section, depth + 1, ns ? ns : prefix, parent_id);
+            /* Defer separators until a visible child is actually emitted. */
+            SectionState nested = { state->count, TRUE };
+            append_model(e, parent, section, depth + 1, ns ? ns : prefix,
+                         parent_id, &nested);
+            if (nested.count != state->count) {
+                state->count = nested.count;
+                state->separator = TRUE;
+            }
             continue;
         }
+        g_autofree char *name = qualified_name(model, i, "action", prefix);
+        if (item_hidden(e, model, i, name)) continue;
         g_autofree char *label = NULL;
         if (!g_menu_model_get_item_attribute(model, i, "label", "s", &label)) {
             if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 missing label\n");
             e->complete = FALSE;
             continue;
         }
+        if (state->separator && state->count) {
+            DbusmenuMenuitem *sep = dbusmenu_menuitem_new();
+            dbusmenu_menuitem_property_set(sep, "type", "separator");
+            dbusmenu_menuitem_child_append(parent, sep);
+            g_object_unref(sep);
+        }
+        state->separator = FALSE;
+        state->count++;
         g_autoptr(GMenuModel) sub = g_menu_model_get_item_link(model, i, "submenu");
         g_autofree char *lazy = qualified_name(model, i, "submenu-action", prefix);
         DbusmenuMenuitem *item = sub
@@ -541,14 +629,13 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
                     dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
             }
         }
-        char *name = NULL;
         if (sub) {
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
             append_model(e, item, sub, depth + 1, ns ? ns : prefix,
-                         dbusmenu_menuitem_get_id(item));
-        } else if ((name = qualified_name(model, i, "action", prefix))) {
+                         dbusmenu_menuitem_get_id(item), &(SectionState){0});
+        } else if (name) {
             e->commands++;
-            bind_action(e, item, model, i, name);
+            bind_action(e, item, model, i, g_steal_pointer(&name));
         } else {
             if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 no action %s\n", label);
             e->complete = FALSE;
@@ -609,12 +696,13 @@ static gboolean rebuild(gpointer data)
     }
     GMenuModel *model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(e->bar));
     g_ptr_array_set_size(e->edits, 0);
+    g_ptr_array_set_size(e->edit_filters, 0);
     e->commands = 0;
     e->previous = e->submenus;
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
     e->complete = TRUE;
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
-    if (model) append_model(e, root, model, 0, NULL, 0);
+    if (model) append_model(e, root, model, 0, NULL, 0, &(SectionState){0});
     g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
     if (!e->commands) e->complete = FALSE;
     watch_edits(e);
@@ -779,6 +867,7 @@ static void cleanup(gpointer data)
     g_signal_handlers_disconnect_by_data(e->bar, e);
     disconnect_models(e);
     g_clear_object(&e->edit_watch);
+    g_ptr_array_unref(e->edit_filters);
     g_ptr_array_unref(e->edits);
     g_ptr_array_unref(e->models);
     g_ptr_array_unref(e->submenus);
@@ -860,8 +949,9 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     g_signal_connect(e->keys, "key-pressed", G_CALLBACK(mnemonic), e);
     gtk_widget_add_controller(GTK_WIDGET(window), e->keys);
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
+    e->edit_filters = g_ptr_array_new_with_free_func(g_free);
     e->edits = g_ptr_array_new();
-    g_signal_connect_swapped(window, "notify::focus-widget", G_CALLBACK(watch_edits), e);
+    g_signal_connect_swapped(window, "notify::focus-widget", G_CALLBACK(editor_changed), e);
     e->models = g_ptr_array_new_with_free_func(g_object_unref);
     g_object_set_data(G_OBJECT(window), KEY, e);
     g_object_set_data_full(G_OBJECT(bar), KEY, e, cleanup);

@@ -63,7 +63,17 @@ Structural changes rebuild the tree. The first registered GtkApplication
 accelerator is exported at build time. Boolean win. and app. submenu-action entries
 receive a change-state request on AboutToShow or opened and reset on closed,
 removal or teardown. Clients that omit closed may leave the action open until
-teardown. Non-themed icons, hidden-when and custom widgets are not fully represented.
+teardown. Non-themed icons and custom widgets are not fully represented.
+
+The exporter evaluates hidden-when for win. and app. actions and the standard
+editing commands. action-missing still shows a disabled action, while
+action-disabled hides it. macos-menubar has no effect on Wayland. Conditional
+commands in private widget action groups cannot be queried reliably, so the
+exporter omits them and keeps the local bar available.
+
+In the demo, open Recent to populate it. Under Commands, Toggle Tools adds or
+removes the disabled Optional action. Toggle Printing controls Quick Print.
+Selecting text makes Copy Selection appear.
 Only run with trusted applications on a trusted session bus. Other clients
 on that bus can activate exported menu items.
 

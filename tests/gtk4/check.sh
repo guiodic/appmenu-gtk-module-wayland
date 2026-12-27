@@ -62,11 +62,27 @@ absent Loaded
 expect Save icon-name "'document-save'"
 call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
+absent Optional
+absent "Copy Selection"
+if call GetLayout "$(item Commands)" -1 '[]' | grep -q separator; then exit 1; fi
+call Event "$(item "Toggle Tools")" clicked '<0>' 0
+expect Optional enabled false
+absent "Quick Print"
+call GetLayout "$(item Commands)" -1 '[]' | grep -q separator
+call Event "$(item "Toggle Tools")" clicked '<0>' 0
+absent Optional
+absent "Copy Selection"
+expect Print enabled false
+call Event "$(item "Toggle Printing")" clicked '<0>' 0
+expect "Quick Print" enabled true
+call Event "$(item "Toggle Printing")" clicked '<0>' 0
+absent "Quick Print"
 expect Copy enabled false
 expect Cut enabled false
 call Event "$(item "Select All")" clicked '<0>' 0
 expect Copy enabled true
 expect Cut enabled true
+expect "Copy Selection" enabled true
 expect Grid toggle-type "'checkmark'"
 expect Grid toggle-state 1
 grid_id=$(item Grid)
