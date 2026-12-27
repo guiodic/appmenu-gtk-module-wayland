@@ -22,7 +22,7 @@ typedef struct {
     DbusmenuMenuitem *root;
     GtkEventController *keys;
     GDBusConnection *bus;
-    GCancellable *pending;
+    GCancellable *pending, *icons;
     Registrar *registrar;
     char *path;
     GPtrArray *models, *edits, *submenus, *previous;
@@ -400,6 +400,8 @@ static void observe(Export *e, GObject *obj, const char *signal)
 /* A window can also be an observed action group. Keep its unmap handler. */
 static void disconnect_models(Export *e)
 {
+    if (e->icons) g_cancellable_cancel(e->icons);
+    g_clear_object(&e->icons);
     for (guint i = 0; i < e->models->len; i++)
         g_signal_handlers_disconnect_by_func(e->models->pdata[i], schedule, e);
     g_ptr_array_set_size(e->models, 0);
@@ -866,12 +868,66 @@ typedef struct {
     MenuRow *path;
 } SectionState;
 
-static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized)
+typedef struct {
+    GWeakRef item;
+    GIcon *source;
+    int pixels;
+} IconRequest;
+
+static void free_icon_request(gpointer data)
+{
+    IconRequest *request = data;
+    g_weak_ref_clear(&request->item);
+    g_object_unref(request->source);
+    g_free(request);
+}
+
+static GBytes *load_png(IconRequest *request, GCancellable *cancel)
+{
+    if (G_IS_FILE_ICON(request->source)) {
+        GFile *file = g_file_icon_get_file(G_FILE_ICON(request->source));
+        if (!g_file_has_uri_scheme(file, "resource")) {
+            g_autofree char *path = g_file_get_path(file);
+            if (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NULL;
+        }
+    }
+    int pixels = request->pixels;
+    g_autoptr(GInputStream) stream = g_loadable_icon_load(
+        G_LOADABLE_ICON(request->source), pixels, NULL, cancel, NULL);
+    if (!stream) return NULL;
+    g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream_at_scale(
+        stream, pixels, pixels, TRUE, cancel, NULL);
+    if (!image || g_cancellable_is_cancelled(cancel)) return NULL;
+    char *png = NULL;
+    gsize length;
+    if (!gdk_pixbuf_save_to_buffer(image, &png, &length, "png", NULL, NULL)) return NULL;
+    return g_bytes_new_take(png, length);
+}
+
+static void load_icon(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    if (g_task_return_error_if_cancelled(task)) return;
+    g_task_return_pointer(task, load_png(data, cancel), (GDestroyNotify)g_bytes_unref);
+}
+
+static void icon_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GTask *task = G_TASK(result);
+    g_autoptr(GBytes) png = g_task_propagate_pointer(task, NULL);
+    if (!png) return;
+    IconRequest *request = g_task_get_task_data(task);
+    g_autoptr(GObject) item = g_weak_ref_get(&request->item);
+    if (item)
+        dbusmenu_menuitem_property_set_variant(DBUSMENU_MENUITEM(item), "icon-data",
+            g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, png, TRUE));
+}
+
+static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
+                        int scale, GCancellable *cancel)
 {
     g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
     const int size = 16;
-    int scale = gtk_widget_get_scale_factor(bar);
-    g_autoptr(GFile) file = NULL;
+
     if (G_IS_THEMED_ICON(icon)) {
         const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
         if (!names || !names[0]) return;
@@ -882,36 +938,26 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
         if (!*names) return;
         g_autoptr(GtkIconPaintable) paintable = gtk_icon_theme_lookup_by_gicon(
             theme, icon, size, scale, gtk_widget_get_direction(bar), 0);
-        file = gtk_icon_paintable_get_file(paintable);
+        g_autoptr(GFile) file = gtk_icon_paintable_get_file(paintable);
+        if (!file) return;
+        g_clear_object(&icon);
+        icon = g_file_icon_new(file);
     } else if (G_IS_FILE_ICON(icon)) {
         /* A menu model can be imported. Never open a path supplied by it. */
         GFile *resource = g_file_icon_get_file(G_FILE_ICON(icon));
         if (!g_file_has_uri_scheme(resource, "resource")) return;
-        file = g_object_ref(resource);
+    } else if (!G_IS_BYTES_ICON(icon)) {
+        return;
     }
 
-    /* Menu layout runs on the GTK thread. Never fetch remote icon URIs. */
-    g_autoptr(GInputStream) stream = NULL;
-    if (G_IS_BYTES_ICON(icon)) {
-        stream = g_memory_input_stream_new_from_bytes(g_bytes_icon_get_bytes(G_BYTES_ICON(icon)));
-    } else if (file) {
-        g_autofree char *path = g_file_get_path(file);
-        if (!g_file_has_uri_scheme(file, "resource") &&
-            (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))) return;
-        stream = G_INPUT_STREAM(g_file_read(file, NULL, NULL));
-    }
-    if (!stream) return;
-    int pixels = size * scale;
-    g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream_at_scale(
-        stream, pixels, pixels, TRUE, NULL, NULL);
-    if (!image) return;
-    char *png = NULL;
-    gsize length;
-    if (gdk_pixbuf_save_to_buffer(image, &png, &length, "png", NULL, NULL)) {
-        g_autoptr(GBytes) bytes = g_bytes_new_take(png, length);
-        dbusmenu_menuitem_property_set_variant(item, "icon-data",
-            g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, bytes, TRUE));
-    }
+    IconRequest *request = g_new0(IconRequest, 1);
+    g_weak_ref_init(&request->item, item);
+    request->source = g_steal_pointer(&icon);
+    request->pixels = size * scale;
+    g_autoptr(GTask) task = g_task_new(NULL, cancel, icon_ready, NULL);
+    g_task_set_task_data(task, request, free_icon_request);
+    g_task_set_priority(task, G_PRIORITY_LOW);
+    g_task_run_in_thread(task, load_icon);
 }
 
 static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
@@ -974,7 +1020,8 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         dbusmenu_menuitem_property_set(item, "label", label);
         g_autoptr(GVariant) serialized =
             g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ICON, NULL);
-        if (serialized) export_icon(e->bar, item, serialized);
+        if (serialized)
+            export_icon(e->bar, item, serialized, gtk_widget_get_scale_factor(e->bar), e->icons);
         if (sub) {
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
             append_model(e, item, sub, depth + 1, ns ? ns : prefix,
@@ -1043,6 +1090,7 @@ static gboolean rebuild(gpointer data)
     Export *e = data;
     e->idle = 0;
     disconnect_models(e);
+    e->icons = g_cancellable_new();
     gpointer groups[] = {e->window, gtk_window_get_application(e->window)};
     for (guint i = 0; i < G_N_ELEMENTS(groups); i++) {
         if (!G_IS_ACTION_GROUP(groups[i])) continue;

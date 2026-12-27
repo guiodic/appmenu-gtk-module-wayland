@@ -55,6 +55,21 @@ static void check_text_history(void)
     g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 1);
 }
 
+/* Wait until all tasks have released this layout's cancellation token. */
+static void drain_icons(GCancellable *cancel)
+{
+    GWeakRef ref;
+    g_weak_ref_init(&ref, cancel);
+    g_object_unref(cancel);
+    for (;;) {
+        wait_for_idle();
+        g_autoptr(GObject) token = g_weak_ref_get(&ref);
+        if (!token) break;
+        g_usleep(1000);
+    }
+    g_weak_ref_clear(&ref);
+}
+
 static void check_icons(GtkWidget *bar)
 {
     g_autoptr(GFileIOStream) output = NULL;
@@ -69,12 +84,27 @@ static void check_icons(GtkWidget *bar)
     g_autoptr(GIcon) icon = g_file_icon_new(file);
     g_autoptr(GVariant) serialized = g_icon_serialize(icon);
     DbusmenuMenuitem *item = dbusmenu_menuitem_new();
-    export_icon(bar, item, serialized);
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    int scale = gtk_widget_get_scale_factor(bar);
+    export_icon(bar, item, serialized, scale, cancel);
+    drain_icons(g_steal_pointer(&cancel));
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
     g_assert_true(g_file_delete(file, NULL, NULL));
 
     g_autoptr(GVariant) embedded = g_icon_serialize(G_ICON(source));
-    export_icon(bar, item, embedded);
+    cancel = g_cancellable_new();
+    export_icon(bar, item, embedded, scale, cancel);
+    g_cancellable_cancel(cancel);
+    drain_icons(g_steal_pointer(&cancel));
+    g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+
+    cancel = g_cancellable_new();
+    DbusmenuMenuitem *removed = dbusmenu_menuitem_new();
+    export_icon(bar, removed, embedded, scale, cancel);
+    g_object_unref(removed);
+    export_icon(bar, item, embedded, scale, cancel);
+    g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+    drain_icons(g_steal_pointer(&cancel));
     GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
     g_assert_nonnull(data);
     g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
@@ -82,7 +112,6 @@ static void check_icons(GtkWidget *bar)
     g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_bytes(bytes);
     g_autoptr(GdkPixbuf) result = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
     g_assert_nonnull(result);
-    int scale = gtk_widget_get_scale_factor(bar);
     g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
     g_assert_cmpint(gdk_pixbuf_get_height(result), ==, 8 * scale);
     g_assert_true(gdk_pixbuf_get_has_alpha(result));
