@@ -1,4 +1,4 @@
-#include <gtk/gtk.h>
+#include "export.h"
 #include <gdk/wayland/gdkwayland.h>
 #include <libdbusmenu-glib/server.h>
 #include "appmenu.h"
@@ -1258,8 +1258,6 @@ static void cleanup(gpointer data)
     g_free(e->path);
     g_free(e);
 }
-
-void export_bar(GtkWindow *window, GtkWidget *bar);
 
 static GtkWidget *mapped_bar(GtkWidget *widget)
 {

@@ -151,7 +151,7 @@ call Event "$(item Recent)" opened '<0>' 0
 expect Loaded enabled true
 # The demo checks the selection before remapping. CTest is the watchdog.
 kill -USR1 "$pid"
-for i in $(seq 1 70); do
+for _ in $(seq 1 70); do
     if [ "$(grep -c "^appmenu4 bus " "$log")" -ge 2 ]; then break; fi
     sleep .05
 done

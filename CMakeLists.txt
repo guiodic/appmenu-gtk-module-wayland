@@ -94,7 +94,6 @@ install(FILES data/org.appmenu.gtk-module.wayland.gschema.xml DESTINATION "${SCH
 configure_file(cmake/InstallSchemas.cmake.in InstallSchemas.cmake @ONLY)
 install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/InstallSchemas.cmake")
 
-
 if(BUILD_TESTS)
     set(TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 

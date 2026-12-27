@@ -179,13 +179,13 @@ int main(int argc, char **argv)
     gtk_window_destroy(second);
 
     /* The second bar stays mapped when the active one is removed. */
-    GtkWindow *window = GTK_WINDOW(gtk_application_window_new(app));
+    GtkWindow *multi = GTK_WINDOW(gtk_application_window_new(app));
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_window_set_child(window, box);
+    gtk_window_set_child(multi, box);
     GtkWidget *a = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
     GtkWidget *b = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
     gtk_box_append(GTK_BOX(box), a);
-    gtk_window_present(window);
+    gtk_window_present(multi);
     gtk_box_append(GTK_BOX(box), b);
     g_assert_true(gtk_widget_get_mapped(b));
     g_assert_nonnull(g_object_get_data(G_OBJECT(a), "appmenu4-export"));
@@ -193,7 +193,7 @@ int main(int argc, char **argv)
     gtk_box_remove(GTK_BOX(box), a);
     drain(100);
     g_assert_nonnull(g_object_get_data(G_OBJECT(b), "appmenu4-export"));
-    gtk_window_destroy(window);
+    gtk_window_destroy(multi);
 
     /* Close with pending registration, model rebuild and action signals. */
     for (int i = 0; i < 20; i++) {

@@ -1,6 +1,4 @@
-#include <gtk/gtk.h>
-void watch_initial_edits(void);
-void export_bar(GtkWindow *window, GtkWidget *bar);
+#include "export.h"
 
 static void report(const char *source, GtkWindow *window, GMenuModel *model)
 {
@@ -22,10 +20,11 @@ static gboolean mapped(GSignalInvocationHint *hint, guint n,
             report("application", window, gtk_application_get_menubar(app));
     } else if (GTK_IS_POPOVER_MENU_BAR(widget)) {
         GtkRoot *root = gtk_widget_get_root(widget);
-        if (GTK_IS_WINDOW(root)) export_bar(GTK_WINDOW(root), widget);
-        if (GTK_IS_WINDOW(root))
+        if (GTK_IS_WINDOW(root)) {
+            export_bar(GTK_WINDOW(root), widget);
             report("bar", GTK_WINDOW(root),
                    gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(widget)));
+        }
     }
     return TRUE;
 }
