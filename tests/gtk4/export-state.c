@@ -1,0 +1,280 @@
+/* Exercise private export state without requiring a KWin appmenu binding. */
+#include "../../src/gtk-4.0/export.c"
+
+static void wait_for_idle(void)
+{
+    while (g_main_context_iteration(NULL, FALSE)) {}
+}
+
+static void shown(DbusmenuMenuitem *item, guint time, gpointer data)
+{
+    *(DbusmenuMenuitem **)data = item;
+}
+
+static gboolean is_open(GAction *action)
+{
+    g_autoptr(GVariant) state = g_action_get_state(action);
+    return g_variant_get_boolean(state);
+}
+
+static void count_activation(GSimpleAction *action, GVariant *parameter, guint *count)
+{
+    (*count)++;
+}
+
+static void check_registrar_limit(void)
+{
+    const char *xml = "<node><interface name='" REGISTRAR "'>"
+                      "<method name='GetMenuForWindow'/></interface></node>";
+    g_autoptr(GString) padded = g_string_new(xml);
+    while (padded->len < MAX_REGISTRAR_XML) g_string_append_c(padded, ' ');
+    g_autoptr(GVariant) limit = g_variant_ref_sink(g_variant_new("(s)", padded->str));
+    g_assert_true(registrar_has_api(limit));
+    g_string_append_c(padded, ' ');
+    g_autoptr(GVariant) over = g_variant_ref_sink(g_variant_new("(s)", padded->str));
+    g_assert_false(registrar_has_api(over));
+}
+
+static void check_text_history(void)
+{
+    g_autoptr(GtkWidget) fresh = g_object_ref_sink(gtk_text_new());
+    g_assert_false(edit_enabled(fresh, "text.undo"));
+    g_assert_false(edit_enabled(fresh, "text.redo"));
+    int pos = 0;
+    gtk_editable_insert_text(GTK_EDITABLE(fresh), "a", -1, &pos);
+    g_assert_true(edit_enabled(fresh, "text.undo"));
+    g_assert_false(edit_enabled(fresh, "text.redo"));
+
+    /* A field may already have returned to empty before its first query. */
+    g_autoptr(GtkWidget) edited = g_object_ref_sink(gtk_text_new());
+    g_signal_emit_by_name(edited, "insert-at-cursor", "a");
+    gtk_widget_activate_action(edited, "text.undo", NULL);
+    g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 0);
+    g_assert_true(edit_enabled(edited, "text.redo"));
+    gtk_widget_activate_action(edited, "text.redo", NULL);
+    g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 1);
+}
+
+int main(void)
+{
+    check_registrar_limit();
+    gtk_init();
+    watch_initial_edits();
+    check_text_history();
+    g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
+    g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+    g_autoptr(GSimpleAction) lazy = g_simple_action_new_stateful(
+        "lazy", NULL, g_variant_new_boolean(FALSE));
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(lazy));
+    g_autoptr(GMenu) model = g_menu_new();
+    g_autoptr(GMenu) empty = g_menu_new();
+    g_autoptr(GMenuItem) item = g_menu_item_new_submenu("_File", G_MENU_MODEL(empty));
+    g_menu_item_set_attribute(item, "submenu-action", "s", "app.lazy");
+    g_menu_append_item(model, item);
+    g_menu_append_submenu(model, "_Format", G_MENU_MODEL(empty));
+
+    Export *exports[2];
+    for (int i = 0; i < 2; i++) {
+        GtkWindow *window = GTK_WINDOW(gtk_application_window_new(app));
+        GtkWidget *bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+        gtk_window_set_child(window, bar);
+        gtk_window_present(window);
+        export_bar(window, bar);
+        Export *e = exports[i] = g_object_get_data(G_OBJECT(window), KEY);
+        g_assert_nonnull(e);
+        while (!e->root) g_main_context_iteration(NULL, TRUE);
+        g_assert_false(e->complete);
+        DbusmenuMenuitem *heading = dbusmenu_menuitem_get_children(e->root)->data;
+        about_to_show(heading, G_OBJECT(e->pending));
+        submenu_event(heading, "opened", NULL, 0, G_OBJECT(e->pending));
+        g_assert_true(is_open(G_ACTION(lazy)));
+    }
+
+    g_autoptr(GSimpleAction) test = g_simple_action_new("test", NULL);
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(test));
+    g_menu_append(empty, "Loaded", "app.test");
+    wait_for_idle();
+    Export *e = exports[0];
+    g_assert_true(e->complete);
+
+    /* Publish the interface after the initial retries, keeping the same owner.
+     * CTest bounds both waits if a regression stops scheduling probes. */
+    guint owner = g_bus_own_name_on_connection(e->bus, REGISTRAR,
+        G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, NULL, NULL, NULL, NULL);
+    while (!e->registrar || e->registrar->attempts < 5) g_main_context_iteration(NULL, TRUE);
+    g_assert_false(e->registrar->ready);
+    g_assert_true(e->registrar == exports[1]->registrar);
+    g_autoptr(GDBusNodeInfo) api = g_dbus_node_info_new_for_xml(
+        "<node><interface name='" REGISTRAR "'><method name='GetMenuForWindow'/>"
+        "</interface></node>", NULL);
+    guint registration = g_dbus_connection_register_object(e->bus,
+        "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
+    g_assert_cmpuint(registration, !=, 0);
+    while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
+    g_dbus_connection_unregister_object(e->bus, registration);
+    /* Keep the same owner. Advance the periodic timer without sleeping. */
+    GSource *timer = g_main_context_find_source_by_id(NULL, e->registrar->timer);
+    g_assert_nonnull(timer);
+    g_source_set_ready_time(timer, 0);
+    while (e->registrar->ready) g_main_context_iteration(NULL, TRUE);
+    g_assert_nonnull(e->registrar->owner);
+    registration = g_dbus_connection_register_object(e->bus,
+        "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
+    g_assert_cmpuint(registration, !=, 0);
+    while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
+    g_dbus_connection_unregister_object(e->bus, registration);
+    g_bus_unown_name(owner);
+
+    GList *headings = dbusmenu_menuitem_get_children(e->root);
+    DbusmenuMenuitem *selected = NULL;
+    for (GList *l = headings; l; l = l->next)
+        g_signal_connect(l->data, "show-to-user", G_CALLBACK(shown), &selected);
+    e->hidden = TRUE;
+    for (int i = 0; i < 3; i++) {
+        selected = NULL;
+        g_assert_true(mnemonic(GTK_EVENT_CONTROLLER_KEY(e->keys), GDK_KEY_f, 0, GDK_ALT_MASK, e));
+        g_assert_true(selected == g_list_nth_data(headings, i % 2));
+    }
+    e->hidden = FALSE;
+    submenu_event(headings->data, "closed", NULL, 0, G_OBJECT(e->pending));
+    g_assert_true(is_open(G_ACTION(lazy)));
+    g_autoptr(GSimpleAction) scoped = g_simple_action_new_stateful(
+        "lazy", NULL, g_variant_new_boolean(FALSE));
+    guint activations = 0;
+    g_signal_connect(scoped, "activate", G_CALLBACK(count_activation), &activations);
+    g_autoptr(GSimpleActionGroup) scoped_group = g_simple_action_group_new();
+    g_action_map_add_action(G_ACTION_MAP(scoped_group), G_ACTION(scoped));
+    gtk_widget_insert_action_group(e->bar, "app", G_ACTION_GROUP(scoped_group));
+    wait_for_idle();
+    DbusmenuMenuitem *shadow = dbusmenu_menuitem_get_children(e->root)->data;
+    about_to_show(shadow, G_OBJECT(e->pending));
+    g_assert_true(is_open(G_ACTION(scoped)));
+    g_assert_true(is_open(G_ACTION(lazy)));
+    gtk_window_destroy(exports[1]->window);
+    g_assert_false(is_open(G_ACTION(lazy)));
+    g_assert_true(is_open(G_ACTION(scoped)));
+    submenu_event(shadow, "closed", NULL, 0, G_OBJECT(e->pending));
+    g_assert_false(is_open(G_ACTION(scoped)));
+    g_assert_cmpuint(activations, ==, 0);
+    gtk_widget_insert_action_group(e->bar, "app", NULL);
+    /* Identical sibling headings must keep separate IDs and open states.
+     * Remove the first heading with either the first or the second open. */
+    g_menu_remove_all(model);
+    g_menu_append_item(model, item);
+    wait_for_idle();
+    for (int open = 0; open < 2; open++) {
+        GList *before = dbusmenu_menuitem_get_children(e->root);
+        int survivor = dbusmenu_menuitem_get_id(before->data);
+        g_menu_prepend_item(model, item);
+        wait_for_idle();
+        GList *pair = dbusmenu_menuitem_get_children(e->root);
+        g_assert_cmpint(dbusmenu_menuitem_get_id(pair->next->data), ==, survivor);
+        about_to_show(g_list_nth_data(pair, open), G_OBJECT(e->pending));
+        g_assert_true(is_open(G_ACTION(lazy)));
+        g_menu_remove(model, 0);
+        if (open) {
+            submenu_event(pair->next->data, "closed", NULL, 0, G_OBJECT(e->pending));
+            about_to_show(pair->data, G_OBJECT(e->pending));
+            g_assert_false(is_open(G_ACTION(lazy)));
+            about_to_show(pair->next->data, G_OBJECT(e->pending));
+        }
+        wait_for_idle();
+        DbusmenuMenuitem *remaining = dbusmenu_menuitem_get_children(e->root)->data;
+        g_assert_cmpint(dbusmenu_menuitem_get_id(remaining), ==, survivor);
+        g_assert_cmpint(is_open(G_ACTION(lazy)), ==, open == 1);
+        submenu_event(remaining, "closed", NULL, 0, G_OBJECT(e->pending));
+        g_assert_false(is_open(G_ACTION(lazy)));
+    }
+    /* Both edits arrive before the idle rebuild. The replacement is new. */
+    DbusmenuMenuitem *old = dbusmenu_menuitem_get_children(e->root)->data;
+    int old_id = dbusmenu_menuitem_get_id(old);
+    about_to_show(old, G_OBJECT(e->pending));
+    g_assert_true(is_open(G_ACTION(lazy)));
+    g_menu_remove(model, 0);
+    g_menu_append_item(model, item);
+    wait_for_idle();
+    DbusmenuMenuitem *replacement = dbusmenu_menuitem_get_children(e->root)->data;
+    g_assert_cmpint(dbusmenu_menuitem_get_id(replacement), !=, old_id);
+    g_assert_false(is_open(G_ACTION(lazy)));
+    guint calls = 0;
+    g_signal_connect(test, "activate", G_CALLBACK(count_activation), &calls);
+    DbusmenuMenuitem *command = g_object_ref(dbusmenu_menuitem_get_children(replacement)->data);
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 1);
+    g_menu_prepend(empty, "Unrelated", "app.test");
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 2);
+    g_menu_remove_all(empty);
+    /* The action still exists, but its menu item is already gone. */
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 2);
+    g_menu_append(empty, "Loaded", "app.test");
+    wait_for_idle();
+    g_signal_emit_by_name(command, "item-activated", 0u);
+    g_assert_cmpuint(calls, ==, 2);
+    g_object_unref(command);
+
+    /* Changing sensitivity alone must preserve both command IDs. */
+    g_autoptr(GSimpleActionGroup) group = g_simple_action_group_new();
+    g_autoptr(GSimpleAction) local = g_simple_action_new("local", NULL);
+    g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(local));
+    gtk_widget_insert_action_group(GTK_WIDGET(e->window), "tools", G_ACTION_GROUP(group));
+    g_menu_append(empty, "Local", "tools.local");
+    wait_for_idle();
+    DbusmenuMenuitem *heading = dbusmenu_menuitem_get_children(e->root)->data;
+    GList *children = dbusmenu_menuitem_get_children(heading);
+    int loaded_id = dbusmenu_menuitem_get_id(children->data);
+    int local_id = dbusmenu_menuitem_get_id(children->next->data);
+    for (int enabled = 0; enabled <= 1; enabled++) {
+        g_simple_action_set_enabled(local, enabled);
+        wait_for_idle();
+        g_assert_nonnull(dbusmenu_menuitem_find_id(e->root, loaded_id));
+        DbusmenuMenuitem *row = dbusmenu_menuitem_find_id(e->root, local_id);
+        g_assert_nonnull(row);
+        g_assert_cmpint(dbusmenu_menuitem_property_get_bool(row, "enabled"), ==, enabled);
+    }
+
+    /* The bar shadows the window action with the same detailed name. */
+    g_autoptr(GSimpleAction) outer = g_simple_action_new_stateful(
+        "flag", NULL, g_variant_new_boolean(FALSE));
+    g_autoptr(GSimpleAction) inner = g_simple_action_new_stateful(
+        "flag", NULL, g_variant_new_boolean(TRUE));
+    g_simple_action_set_enabled(outer, FALSE);
+    g_action_map_add_action(G_ACTION_MAP(e->window), G_ACTION(outer));
+    g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(inner));
+    gtk_widget_insert_action_group(e->bar, "win", G_ACTION_GROUP(group));
+    g_menu_append(empty, "Flag", "win.flag");
+    wait_for_idle();
+    heading = dbusmenu_menuitem_get_children(e->root)->data;
+    DbusmenuMenuitem *flag = g_list_last(dbusmenu_menuitem_get_children(heading))->data;
+    g_assert_true(dbusmenu_menuitem_property_get_bool(flag, "enabled"));
+    g_assert_cmpint(dbusmenu_menuitem_property_get_int(flag, "toggle-state"), ==, 1);
+    g_signal_emit_by_name(flag, "item-activated", 0u);
+    g_assert_false(is_open(G_ACTION(inner)));
+    g_assert_cmpint(dbusmenu_menuitem_property_get_int(flag, "toggle-state"), ==, 0);
+
+    /* Both links flatten to the same parent and share the same inner row. */
+    g_autoptr(GMenu) section = g_menu_new();
+    g_menu_append_item(section, item);
+    g_menu_remove_all(model);
+    g_menu_append_section(model, NULL, G_MENU_MODEL(section));
+    wait_for_idle();
+    for (int open = 0; open < 2; open++) {
+        g_menu_prepend_section(model, NULL, G_MENU_MODEL(section));
+        wait_for_idle();
+        GList *pair = dbusmenu_menuitem_get_children(e->root);
+        DbusmenuMenuitem *last = g_list_last(pair)->data;
+        int survivor = dbusmenu_menuitem_get_id(last);
+        about_to_show(open ? last : pair->data, G_OBJECT(e->pending));
+        g_assert_true(is_open(G_ACTION(lazy)));
+        g_menu_remove(model, 0);
+        wait_for_idle();
+        DbusmenuMenuitem *remaining = dbusmenu_menuitem_get_children(e->root)->data;
+        g_assert_cmpint(dbusmenu_menuitem_get_id(remaining), ==, survivor);
+        g_assert_cmpint(is_open(G_ACTION(lazy)), ==, open == 1);
+        submenu_event(remaining, "closed", NULL, 0, G_OBJECT(e->pending));
+        g_assert_false(is_open(G_ACTION(lazy)));
+    }
+    gtk_window_destroy(e->window);
+    return 0;
+}

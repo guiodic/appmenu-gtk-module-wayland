@@ -187,3 +187,65 @@ The CMake `settings` test uses the compiled build schema and an isolated memory
 backend to check blacklist/whitelist precedence, live inner-menu changes and
 X11 startup with Wayland disabled. Native Wayland startup should additionally
 be checked in a Wayland session with `run-on-wayland` both enabled and disabled.
+
+### Experimental GTK4 support (CMake)
+
+GTK3 stays enabled by default. To build just the GTK4 module and demo,
+install the dependencies in [the GTK4 notes](tests/gtk4/README.md) and run
+the following from the repository root in a Wayland session.
+
+```sh
+cmake -S . -B build4 -DBUILD_GTK3=OFF -DBUILD_GTK4=ON -DBUILD_TESTS=ON
+cmake --build build4
+GDK_BACKEND=wayland ctest --test-dir build4 --output-on-failure
+GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
+    ./build4/gtk4/appmenu4-demo
+```
+
+The demo menu was reported visible in Material Decoration on Plasma Wayland.
+One mapped GtkPopoverMenuBar is exported per window. If it is removed,
+the first remaining mapped bar in widget order takes over. Hamburger menus
+are ignored. Repeating an Alt mnemonic cycles through matching headings
+while the local bar is hidden.
+Boolean `win.` and `app.` actions can populate lazy submenus through
+`submenu-action`. A shared action stays open until the last exported submenu
+using it closes. An empty lazy menu remains exported, but its state action
+does not count as a command for hiding the local bar. Entries with `hidden-when="action-missing"` or
+`hidden-when="action-disabled"` are omitted from the exported tree while
+the condition holds. The local bar stays visible for empty command trees,
+unsupported submenu actions and unresolved commands. Automatic hiding requires a KWin appmenu
+binding and a registrar advertising GetMenuForWindow. The module rechecks
+a ready registrar every 10 seconds, once per session bus connection.
+KWin does not confirm that a panel or decoration has displayed the menu.
+If rendering fails while the registrar remains available, the local bar
+can stay hidden. Set `APPMENU4_HIDE=0`
+to keep the local bar visible while exporting.
+
+**Session bus access.** Enable this module only on a trusted session bus.
+Clients with permission to call the exported DBusMenu object can read menu
+entries and invoke actions as the application. The registrar check only
+controls local visibility. It does not authenticate the panel or identify
+the caller of each action. Plasma decorations and panel widgets can use
+different D-Bus connections from the registrar. For a sensitive application,
+launch a new process with `APPMENU4_DISABLE=1` to prevent export entirely.
+
+### Optional Plasma startup for GTK4
+
+To enable the module for your own Plasma Wayland sessions, use a fresh build
+directory and configure the prefix before building.
+
+```sh
+cmake -S . -B build4-user -DBUILD_GTK3=OFF -DBUILD_GTK4=ON \
+    -DCMAKE_INSTALL_PREFIX="$HOME/.local" -DGTK4_PLASMA_ENV=ON \
+    -DGTK4_PLASMA_ENV_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/plasma-workspace/env"
+cmake --build build4-user
+cmake --install build4-user
+```
+
+Sign out and back in. To undo, move appmenu-gtk4.sh out of that env directory
+and sign in again. For one application use APPMENU4_DISABLE=1.
+The script adds a private GTK_PATH root containing only the GTK4 ABI directory.
+It preserves GTK_IM_MODULE, GTK_MODULES and existing GTK_PATH entries.
+Do not generate giomodule.cache in the private directory.
+For system packages use a root-owned prefix and the default system env
+directory. GTK4_PLASMA_ENV defaults to OFF. The GTK3 session script is separate.
