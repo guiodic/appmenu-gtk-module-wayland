@@ -214,6 +214,29 @@ int main(void)
     g_signal_emit_by_name(flag, "item-activated", 0u);
     g_assert_false(is_open(G_ACTION(inner)));
     g_assert_cmpint(dbusmenu_menuitem_property_get_int(flag, "toggle-state"), ==, 0);
+
+    /* Both links flatten to the same parent and share the same inner row. */
+    g_autoptr(GMenu) section = g_menu_new();
+    g_menu_append_item(section, item);
+    g_menu_remove_all(model);
+    g_menu_append_section(model, NULL, G_MENU_MODEL(section));
+    wait_for_idle();
+    for (int open = 0; open < 2; open++) {
+        g_menu_prepend_section(model, NULL, G_MENU_MODEL(section));
+        wait_for_idle();
+        GList *pair = dbusmenu_menuitem_get_children(e->root);
+        DbusmenuMenuitem *last = g_list_last(pair)->data;
+        int survivor = dbusmenu_menuitem_get_id(last);
+        about_to_show(open ? last : pair->data, G_OBJECT(e->pending));
+        g_assert_true(is_open(G_ACTION(lazy)));
+        g_menu_remove(model, 0);
+        wait_for_idle();
+        DbusmenuMenuitem *remaining = dbusmenu_menuitem_get_children(e->root)->data;
+        g_assert_cmpint(dbusmenu_menuitem_get_id(remaining), ==, survivor);
+        g_assert_cmpint(is_open(G_ACTION(lazy)), ==, open == 1);
+        submenu_event(remaining, "closed", NULL, 0, G_OBJECT(e->pending));
+        g_assert_false(is_open(G_ACTION(lazy)));
+    }
     gtk_window_destroy(e->window);
     return 0;
 }
