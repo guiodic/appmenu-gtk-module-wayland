@@ -77,12 +77,28 @@ call Event "$(item "Toggle Printing")" clicked '<0>' 0
 expect "Quick Print" enabled true
 call Event "$(item "Toggle Printing")" clicked '<0>' 0
 absent "Quick Print"
+call Event "$(item Undo)" clicked '<0>' 0
+expect Undo enabled false
+call Event "$(item Redo)" clicked '<0>' 0
+expect Redo enabled false
 expect Copy enabled false
 expect Cut enabled false
 call Event "$(item "Select All")" clicked '<0>' 0
 expect Copy enabled true
 expect Cut enabled true
 expect "Copy Selection" enabled true
+call Event "$(item Cut)" clicked '<0>' 0
+expect Undo enabled true
+expect "Select All" enabled false
+call Event "$(item Undo)" clicked '<0>' 0
+expect "Select All" enabled true
+expect Redo enabled true
+call Event "$(item Redo)" clicked '<0>' 0
+expect "Select All" enabled false
+call Event "$(item Undo)" clicked '<0>' 0
+expect "Select All" enabled true
+call Event "$(item "Select All")" clicked '<0>' 0
+expect Copy enabled true
 expect Grid toggle-type "'checkmark'"
 expect Grid toggle-state 1
 grid_id=$(item Grid)

@@ -53,7 +53,10 @@ bus. Application models without a mapped bar are only logged. GtkMenuButton
 is ignored. Action state tracking covers win. and app. groups. Standard
 editing actions follow the focused widget. GtkTextView exposes undo/redo
 availability via its buffer. Single-line GtkText fields expose whether undo
-is enabled but keep the actual history private.
+is enabled but keep the actual history private. If a global Undo or Redo
+request produces no change, the module disables that direction until the
+field changes. Availability before the first request remains an estimate.
+The module records no text and never performs a speculative edit.
 
 For a late widget action group the module observes the sensitivity of a
 unique plain menu command with the same label. It still activates the original

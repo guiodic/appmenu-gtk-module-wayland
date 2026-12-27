@@ -66,6 +66,37 @@ static GtkWidget *edit_target(GtkWindow *window, const char *name)
     return NULL;
 }
 
+/* GtkText exposes no history depths. Remember an exhausted direction only
+ * after a real request and invalidate it even when the field loses focus. */
+typedef struct {
+    guint revision;
+    gboolean undo_empty, redo_empty;
+} History;
+
+static void history_changed(GtkText *text, History *history)
+{
+    history->revision++;
+    history->undo_empty = history->redo_empty = FALSE;
+}
+
+static void history_reset(GtkText *text, GParamSpec *property, History *history)
+{
+    history->revision++;
+    history->undo_empty = history->redo_empty = TRUE;
+}
+
+static History *text_history(GtkWidget *text)
+{
+    History *history = g_object_get_data(G_OBJECT(text), KEY "-history");
+    if (!history) {
+        history = g_new0(History, 1);
+        g_object_set_data_full(G_OBJECT(text), KEY "-history", history, g_free);
+        g_signal_connect(text, "changed", G_CALLBACK(history_changed), history);
+        g_signal_connect(text, "notify::enable-undo", G_CALLBACK(history_reset), history);
+    }
+    return history;
+}
+
 /* GtkText keeps its undo stack private. GtkTextView exposes its buffer
  * history, and individual text ranges may override the view's editability. */
 static gboolean edit_enabled(GtkWidget *w, const char *name)
@@ -96,8 +127,12 @@ static gboolean edit_enabled(GtkWidget *w, const char *name)
         GtkEditable *field = GTK_EDITABLE(w);
         editable = gtk_editable_get_editable(field);
         gboolean visible = !GTK_IS_TEXT(w) || gtk_text_get_visibility(GTK_TEXT(w));
-        if (g_str_has_prefix(name, "text."))
-            return visible && editable && gtk_editable_get_enable_undo(field);
+        if (g_str_has_prefix(name, "text.")) {
+            if (!visible || !editable || !gtk_editable_get_enable_undo(field)) return FALSE;
+            if (!GTK_IS_TEXT(w)) return TRUE;
+            History *history = text_history(w);
+            return g_str_equal(name, "text.undo") ? !history->undo_empty : !history->redo_empty;
+        }
         selection = visible && gtk_editable_get_selection_bounds(field, NULL, NULL);
         content = *gtk_editable_get_text(field) != 0;
         cut = selection && editable;
@@ -182,6 +217,9 @@ static void watch_edits(Export *e)
             "notify::enable-undo", "notify::text"};
         for (guint i = 0; i < G_N_ELEMENTS(signals); i++)
             g_signal_connect_object(w, signals[i], G_CALLBACK(edits_changed), watch, G_CONNECT_SWAPPED);
+        if (GTK_IS_TEXT(w))
+            g_signal_connect_object(w, "changed", G_CALLBACK(edits_changed), watch,
+                                    G_CONNECT_SWAPPED | G_CONNECT_AFTER);
         if (GTK_IS_TEXT_VIEW(w)) {
             GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(w));
             g_signal_connect_object(w, "notify::buffer", G_CALLBACK(buffer_changed), watch, G_CONNECT_SWAPPED);
@@ -208,6 +246,21 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
     GtkWidget *target = !a->target && editing_action(a->name)
         ? edit_target(e->window, a->name) : widget;
     if (!target || (!a->target && editing_action(a->name) && !edit_enabled(target, a->name))) return;
+    if (GTK_IS_TEXT(target) && !a->target && editing_action(a->name) &&
+        g_str_has_prefix(a->name, "text.")) {
+        g_autoptr(GtkWidget) field = g_object_ref(target);
+        History *history = text_history(field);
+        guint before = history->revision;
+        gboolean undo = g_str_equal(a->name, "text.undo");
+        gtk_widget_activate_action_variant(field, a->name, NULL);
+        if (before == history->revision) {
+            if (undo) history->undo_empty = TRUE;
+            else history->redo_empty = TRUE;
+            e = g_object_get_data(G_OBJECT(widget), KEY);
+            if (e && e->edit_watch) edits_changed(e->edit_watch);
+        }
+        return;
+    }
     gboolean fallback = a->fallback;
     if (!gtk_widget_activate_action_variant(target, a->name, a->target) && fallback &&
         g_object_get_data(G_OBJECT(widget), KEY) == e) {
