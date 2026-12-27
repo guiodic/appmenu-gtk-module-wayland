@@ -23,6 +23,8 @@ typedef struct {
     gboolean registrar, hidden, complete;
     GPtrArray *edit_filters;
     guint commands;
+    gunichar last_key;
+    guint next_match;
     struct wl_registry *registry;
     struct org_kde_kwin_appmenu *menu;
 } Export;
@@ -68,17 +70,44 @@ static GtkWidget *edit_target(GtkWindow *window, const char *name)
     return NULL;
 }
 
-/* GtkText exposes no history depths. Remember an exhausted direction only
- * after a real request and invalidate it even when the field loses focus. */
+/* GtkText exposes no history depths. Track changes even while unfocused. */
 typedef struct {
     guint revision;
-    gboolean undo_empty, redo_empty;
+    gboolean undo_empty, redo_empty, replaying;
 } History;
+
+/* GTK can also replay history through the field's own key bindings.
+ * Check only the shortcut controller currently dispatching an event. */
+static gboolean history_shortcut(GtkText *text)
+{
+    g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(GTK_WIDGET(text));
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); i++) {
+        g_autoptr(GtkEventController) controller = g_list_model_get_item(controllers, i);
+        if (!GTK_IS_SHORTCUT_CONTROLLER(controller)) continue;
+        GdkEvent *event = gtk_event_controller_get_current_event(controller);
+        if (!event || gdk_event_get_event_type(event) != GDK_KEY_PRESS) continue;
+        GListModel *keys = G_LIST_MODEL(controller);
+        for (guint j = 0; j < g_list_model_get_n_items(keys); j++) {
+            g_autoptr(GtkShortcut) key = g_list_model_get_item(keys, j);
+            GtkShortcutAction *action = gtk_shortcut_get_action(key);
+            if (!GTK_IS_NAMED_ACTION(action)) continue;
+            const char *name = gtk_named_action_get_action_name(GTK_NAMED_ACTION(action));
+            if ((g_str_equal(name, "text.undo") || g_str_equal(name, "text.redo")) &&
+                gtk_shortcut_trigger_trigger(gtk_shortcut_get_trigger(key), event, FALSE)
+                    == GDK_KEY_MATCH_EXACT)
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
 
 static void history_changed(GtkText *text, History *history)
 {
     history->revision++;
-    history->undo_empty = history->redo_empty = FALSE;
+    history->undo_empty = FALSE;
+    /* Ordinary edits discard the redo stack. Undo/redo themselves also
+     * emit changed, possibly more than once for the same operation. */
+    history->redo_empty = !history->replaying && !history_shortcut(text);
 }
 
 static void history_reset(GtkText *text, GParamSpec *property, History *history)
@@ -254,7 +283,10 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
         History *history = text_history(field);
         guint before = history->revision;
         gboolean undo = g_str_equal(a->name, "text.undo");
+        gboolean replaying = history->replaying;
+        history->replaying = TRUE;
         gtk_widget_activate_action_variant(field, a->name, NULL);
+        history->replaying = replaying;
         if (before == history->revision) {
             if (undo) history->undo_empty = TRUE;
             else history->redo_empty = TRUE;
@@ -483,13 +515,26 @@ typedef struct {
     gboolean open;
 } Submenu;
 
+/* An app action can be shared across windows. Update the count before
+ * invoking application code, which may synchronously close other menus. */
+static void change_open_count(GAction *action, gboolean open)
+{
+    const char *key = KEY "-open-count";
+    guint count = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(action), key));
+    g_return_if_fail(open || count > 0);
+    guint next = open ? count + 1 : count - 1;
+    g_object_set_data(G_OBJECT(action), key, GUINT_TO_POINTER(next));
+    if (!count || !next)
+        g_action_change_state(action, g_variant_new_boolean(open));
+}
+
 static void set_open(Submenu *sub, gboolean open)
 {
     if (!sub->action || sub->open == open) return;
     sub->open = open;
     /* Application callbacks may destroy the window or replace the model. */
     g_autoptr(GAction) action = g_object_ref(sub->action);
-    g_action_change_state(action, g_variant_new_boolean(open));
+    change_open_count(action, open);
 }
 
 static void free_submenu(gpointer data)
@@ -542,7 +587,7 @@ static gboolean submenu_event(DbusmenuMenuitem *item, const char *event,
         }
     }
     for (guint i = actions->len; i > 0; i--)
-        g_action_change_state(actions->pdata[i - 1], g_variant_new_boolean(FALSE));
+        change_open_count(actions->pdata[i - 1], FALSE);
     return TRUE;
 }
 
@@ -560,8 +605,6 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *model,
         if (!type || !g_variant_type_equal(type, G_VARIANT_TYPE_BOOLEAN)) {
             action = NULL;
             e->complete = FALSE;
-        } else {
-            e->commands++;
         }
     }
     Submenu *sub = NULL;
@@ -588,6 +631,11 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *model,
         g_signal_connect_object(item, "about-to-show", G_CALLBACK(about_to_show), e->pending, 0);
     g_signal_connect_object(item, "event", G_CALLBACK(submenu_event), e->pending, 0);
     return item;
+}
+
+static gboolean valid_target(const GVariantType *parameter, GVariant *target)
+{
+    return parameter ? target && g_variant_is_of_type(target, parameter) : !target;
 }
 
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
@@ -622,8 +670,14 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         e->complete = FALSE;
         return;
     }
-    shortcut(gtk_window_get_application(e->window), item, a);
     const char *key = name + 4;
+    if (!valid_target(g_action_group_get_action_parameter_type(group, key), a->target)) {
+        g_signal_handlers_disconnect_by_func(item, activate, a);
+        dbusmenu_menuitem_property_set_bool(item, "enabled", FALSE);
+        e->complete = FALSE;
+        return;
+    }
+    shortcut(gtk_window_get_application(e->window), item, a);
     g_autofree char *enabled = g_strconcat("action-enabled-changed::", key, NULL);
     g_signal_connect_object(group, enabled, G_CALLBACK(enabled_changed), item, 0);
     enabled_changed(group, key, g_action_group_get_action_enabled(group, key), item);
@@ -679,7 +733,7 @@ static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char 
     if (!g_action_group_query_action(group, name + 4, &enabled, &parameter,
                                      NULL, NULL, NULL))
         return TRUE;
-    if (parameter ? !target || !g_variant_is_of_type(target, parameter) : target != NULL)
+    if (!valid_target(parameter, target))
         return TRUE;
     if (!disabled) return FALSE;
 
@@ -784,6 +838,10 @@ static gboolean mnemonic(GtkEventControllerKey *keys, guint key, guint code,
         return FALSE;
     gunichar pressed = g_unichar_tolower(gdk_keyval_to_unicode(key));
     if (!pressed) return FALSE;
+    if (pressed != e->last_key) e->next_match = 0;
+    e->last_key = pressed;
+    DbusmenuMenuitem *first = NULL, *selected = NULL;
+    guint matches = 0;
     for (GList *l = dbusmenu_menuitem_get_children(e->root); l; l = l->next) {
         const char *label = dbusmenu_menuitem_property_get(l->data, "label");
         if (!label) continue;
@@ -791,14 +849,18 @@ static gboolean mnemonic(GtkEventControllerKey *keys, guint key, guint code,
             if (*p != '_' || !p[1]) continue;
             if (*++p == '_') continue;
             if (g_unichar_tolower(g_utf8_get_char(p)) == pressed) {
-                guint32 time = gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(keys));
-                dbusmenu_menuitem_show_to_user(l->data, time);
-                return TRUE;
+                if (!first) first = l->data;
+                if (matches++ == e->next_match) selected = l->data;
             }
             break;
         }
     }
-    return FALSE;
+    if (!first) return FALSE;
+    if (!selected) e->next_match = 0;
+    e->next_match = (e->next_match + 1) % matches;
+    guint32 time = gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(keys));
+    dbusmenu_menuitem_show_to_user(selected ? selected : first, time);
+    return TRUE;
 }
 
 static void visibility(Export *e)
@@ -807,6 +869,7 @@ static void visibility(Export *e)
                     g_strcmp0(g_getenv("APPMENU4_HIDE"), "0") != 0;
     if (hide != e->hidden) {
         e->hidden = hide;
+        e->last_key = 0;
         if (g_getenv("APPMENU4_DEBUG"))
             g_printerr("appmenu4 local %s\n", hide ? "hidden" : "visible");
         gtk_widget_set_visible(e->bar, !hide);
@@ -896,6 +959,13 @@ static void clear_registrar(Export *e)
     e->registrar = FALSE;
 }
 
+/* Fast startup retries, then at most one probe every 30 seconds. */
+static guint retry_delay(guint *attempt)
+{
+    if (*attempt >= 10) return 30000;
+    return 50u << (*attempt)++;
+}
+
 static gboolean probe_registrar(gpointer data);
 
 /* Ownership alone is insufficient. Check the unique owner's API without
@@ -919,8 +989,7 @@ static void registrar_ready(GObject *bus, GAsyncResult *result, gpointer data)
         }
     }
     /* Plasma registers its service name just before exporting the object. */
-    if (e->probe_attempts < 4)
-        e->probe_timer = g_timeout_add(50u << e->probe_attempts++, probe_registrar, e);
+    e->probe_timer = g_timeout_add(retry_delay(&e->probe_attempts), probe_registrar, e);
 }
 
 static gboolean probe_registrar(gpointer data)
@@ -955,12 +1024,8 @@ static gboolean verify(gpointer data);
 
 static void retry(Export *e, GSourceFunc step, GError *error)
 {
-    if (e->retries < 5 && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        e->verify = g_timeout_add(50u << e->retries, step, e);
-        e->retries++;
-    } else {
-        g_debug("appmenu4: %s", error->message);
-    }
+    if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        e->verify = g_timeout_add(retry_delay(&e->retries), step, e);
 }
 
 /* Each map owns a distinct cancellation token. Late completions cannot
@@ -979,7 +1044,6 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
     if (g_getenv("APPMENU4_DEBUG"))
         g_printerr("appmenu4 bus %s %s\n", g_dbus_connection_get_unique_name(e->bus), e->path);
     GdkDisplay *display = gtk_widget_get_display(e->bar);
-    if (!GDK_IS_WAYLAND_DISPLAY(display)) return;
     e->registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
     wl_registry_add_listener(e->registry, &listener, e);
     e->watch = g_bus_watch_name_on_connection(e->bus, REGISTRAR,
@@ -1021,6 +1085,31 @@ static void cleanup(gpointer data)
     g_free(e);
 }
 
+void export_bar(GtkWindow *window, GtkWidget *bar);
+
+static GtkWidget *mapped_bar(GtkWidget *widget)
+{
+    if (!gtk_widget_get_mapped(widget)) return NULL;
+    if (GTK_IS_POPOVER_MENU_BAR(widget)) return widget;
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *bar = mapped_bar(child);
+        if (bar) return bar;
+    }
+    return NULL;
+}
+
+/* Wait for unmap and any reparenting to finish before looking for a bar
+ * whose map signal was ignored while the previous export was active. */
+static gboolean promote_bar(gpointer window)
+{
+    if (!g_object_get_data(window, KEY)) {
+        GtkWidget *bar = mapped_bar(GTK_WIDGET(window));
+        if (bar) export_bar(window, bar);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static void detach(GtkWidget *widget, Export *e)
 {
     if (widget == e->bar && e->hidden) return;
@@ -1028,6 +1117,8 @@ static void detach(GtkWidget *widget, Export *e)
     g_autoptr(GtkWindow) window = g_object_ref(e->window);
     g_autoptr(GtkWidget) bar = g_object_ref(e->bar);
     gboolean restore = e->hidden;
+    if (gtk_widget_get_mapped(GTK_WIDGET(window)))
+        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, promote_bar, g_object_ref(window), g_object_unref);
     g_object_set_data(G_OBJECT(bar), KEY, NULL);
     if (restore && !g_object_get_data(G_OBJECT(bar), KEY)) gtk_widget_set_visible(bar, TRUE);
 }
@@ -1081,6 +1172,7 @@ static gboolean acquire_bus(gpointer data)
 void export_bar(GtkWindow *window, GtkWidget *bar)
 {
     static guint serial;
+    if (!GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(bar))) return;
     if (g_object_get_data(G_OBJECT(window), KEY)) return;
     Export *e = g_new0(Export, 1);
     e->pending = g_cancellable_new();

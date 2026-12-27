@@ -121,6 +121,7 @@ expect Cut enabled true
 expect "Copy Selection" enabled true
 call Event "$(item Cut)" clicked '<0>' 0
 expect Undo enabled true
+expect Redo enabled false
 expect "Select All" enabled false
 call Event "$(item Undo)" clicked '<0>' 0
 expect "Select All" enabled true
@@ -157,10 +158,17 @@ done
 old=$path
 path=$(awk "/^appmenu4 bus / {print \$4}" "$log" | tail -1)
 test "$path" != "$old"
-if gdbus call --session -d "$name" -o "$old" -m com.canonical.dbusmenu.GetLayout -- 0 0 '[]' >/dev/null 2>&1; then
+if error=$(LC_ALL=C gdbus call --session -d "$name" -o "$old" \
+    -m com.canonical.dbusmenu.GetLayout -- 0 0 '[]' 2>&1); then
     echo "Old menu still exported after remap" >&2
     exit 1
 fi
+# GLib reports UnknownMethod for an unregistered object as well as a missing method.
+case "$error" in
+    *GDBus.Error:org.freedesktop.DBus.Error.UnknownObject:* | \
+    *GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod:" Object does not exist at path "*"$old"*) ;;
+    *) echo "Unexpected error checking old menu: $error" >&2; exit 1 ;;
+esac
 call GetLayout 0 -1 "[]" | grep -q Added
 absent Loaded
 # Exercise window destruction from the close callback during teardown.

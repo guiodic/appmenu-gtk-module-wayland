@@ -1,0 +1,92 @@
+/* Exercise private export state without requiring a KWin appmenu binding. */
+#include "../../src/gtk-4.0/export.c"
+
+static void wait_for_idle(void)
+{
+    while (g_main_context_iteration(NULL, FALSE)) {}
+}
+
+static void shown(DbusmenuMenuitem *item, guint time, gpointer data)
+{
+    *(DbusmenuMenuitem **)data = item;
+}
+
+static gboolean is_open(GAction *action)
+{
+    g_autoptr(GVariant) state = g_action_get_state(action);
+    return g_variant_get_boolean(state);
+}
+
+int main(void)
+{
+    gtk_init();
+    g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
+    g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+    g_autoptr(GSimpleAction) lazy = g_simple_action_new_stateful(
+        "lazy", NULL, g_variant_new_boolean(FALSE));
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(lazy));
+    g_autoptr(GMenu) model = g_menu_new();
+    g_autoptr(GMenu) empty = g_menu_new();
+    g_autoptr(GMenuItem) item = g_menu_item_new_submenu("_File", G_MENU_MODEL(empty));
+    g_menu_item_set_attribute(item, "submenu-action", "s", "app.lazy");
+    g_menu_append_item(model, item);
+    g_menu_append_submenu(model, "_Format", G_MENU_MODEL(empty));
+
+    Export *exports[2];
+    for (int i = 0; i < 2; i++) {
+        GtkWindow *window = GTK_WINDOW(gtk_application_window_new(app));
+        GtkWidget *bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+        gtk_window_set_child(window, bar);
+        gtk_window_present(window);
+        export_bar(window, bar);
+        Export *e = exports[i] = g_object_get_data(G_OBJECT(window), KEY);
+        g_assert_nonnull(e);
+        while (!e->root) g_main_context_iteration(NULL, TRUE);
+        g_assert_false(e->complete);
+        DbusmenuMenuitem *heading = dbusmenu_menuitem_get_children(e->root)->data;
+        about_to_show(heading, G_OBJECT(e->pending));
+        submenu_event(heading, "opened", NULL, 0, G_OBJECT(e->pending));
+        g_assert_true(is_open(G_ACTION(lazy)));
+    }
+
+    g_autoptr(GSimpleAction) test = g_simple_action_new("test", NULL);
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(test));
+    g_menu_append(empty, "Loaded", "app.test");
+    wait_for_idle();
+    Export *e = exports[0];
+    g_assert_true(e->complete);
+
+    /* Publish the interface after the initial retries, keeping the same owner.
+     * CTest bounds both waits if a regression stops scheduling probes. */
+    guint owner = g_bus_own_name_on_connection(e->bus, REGISTRAR,
+        G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, NULL, NULL, NULL, NULL);
+    while (e->probe_attempts < 5) g_main_context_iteration(NULL, TRUE);
+    g_assert_false(e->registrar);
+    g_autoptr(GDBusNodeInfo) api = g_dbus_node_info_new_for_xml(
+        "<node><interface name='" REGISTRAR "'><method name='GetMenuForWindow'/>"
+        "</interface></node>", NULL);
+    guint registration = g_dbus_connection_register_object(e->bus,
+        "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
+    g_assert_cmpuint(registration, !=, 0);
+    while (!e->registrar) g_main_context_iteration(NULL, TRUE);
+    g_dbus_connection_unregister_object(e->bus, registration);
+    g_bus_unown_name(owner);
+
+    GList *headings = dbusmenu_menuitem_get_children(e->root);
+    DbusmenuMenuitem *selected = NULL;
+    for (GList *l = headings; l; l = l->next)
+        g_signal_connect(l->data, "show-to-user", G_CALLBACK(shown), &selected);
+    e->hidden = TRUE;
+    for (int i = 0; i < 3; i++) {
+        selected = NULL;
+        g_assert_true(mnemonic(GTK_EVENT_CONTROLLER_KEY(e->keys), GDK_KEY_f, 0, GDK_ALT_MASK, e));
+        g_assert_true(selected == g_list_nth_data(headings, i % 2));
+    }
+    e->hidden = FALSE;
+    submenu_event(headings->data, "closed", NULL, 0, G_OBJECT(e->pending));
+    g_assert_true(is_open(G_ACTION(lazy)));
+    gtk_window_destroy(e->window);
+    gtk_window_destroy(exports[1]->window);
+    g_assert_false(is_open(G_ACTION(lazy)));
+    return 0;
+}

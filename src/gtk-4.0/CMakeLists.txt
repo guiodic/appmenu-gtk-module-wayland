@@ -15,15 +15,21 @@ if(NOT "${gtk4_abi}" MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
 endif()
 install(TARGETS appmenu4 LIBRARY DESTINATION "${GTK4_MODULE_ROOT}/${gtk4_abi}/immodules")
 get_filename_component(gtk4_root "${GTK4_MODULE_ROOT}" ABSOLUTE BASE_DIR "${CMAKE_INSTALL_PREFIX}")
-function(configure_plasma_env root output)
-    string(REPLACE "'" "'\"'\"'" gtk4_root "${root}")
-    configure_file(appmenu-gtk4.sh.in "${output}" @ONLY)
-endfunction()
+include(PlasmaEnv.cmake)
 configure_plasma_env("${gtk4_root}" appmenu-gtk4.sh)
 option(GTK4_PLASMA_ENV "Install the Plasma Wayland startup script" OFF)
 if(GTK4_PLASMA_ENV)
     set(GTK4_PLASMA_ENV_DIR "/etc/xdg/plasma-workspace/env" CACHE STRING "Plasma startup directory")
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/appmenu-gtk4.sh" DESTINATION "${GTK4_PLASMA_ENV_DIR}")
+    # Resolve relative module paths after cmake --install --prefix takes effect.
+    # DESTDIR is a staging directory and must stay out of the runtime path.
+    string(CONFIGURE [=[
+        include("@CMAKE_CURRENT_SOURCE_DIR@/PlasmaEnv.cmake")
+        set(gtk4_abi "@gtk4_abi@")
+        get_filename_component(root "@GTK4_MODULE_ROOT@" ABSOLUTE BASE_DIR "${CMAKE_INSTALL_PREFIX}")
+        configure_plasma_env("${root}" "@CMAKE_CURRENT_BINARY_DIR@/install/appmenu-gtk4.sh")
+    ]=] install_env @ONLY)
+    install(CODE "${install_env}")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/appmenu-gtk4.sh" DESTINATION "${GTK4_PLASMA_ENV_DIR}")
 endif()
 
 if(BUILD_TESTS)
@@ -45,6 +51,14 @@ if(BUILD_TESTS)
     add_test(NAME gtk4-hiding COMMAND ${lifecycle_command} --hiding)
     set_tests_properties(gtk4-lifecycle gtk4-hiding PROPERTIES TIMEOUT 20)
     set_tests_properties(gtk4-hiding PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(appmenu4-export-state "${test_dir}/export-state.c" "${protocol_dir}/appmenu.c")
+    target_include_directories(appmenu4-export-state PRIVATE "${protocol_dir}")
+    target_link_libraries(appmenu4-export-state PRIVATE PkgConfig::GTK4_DEPS)
+    add_test(NAME gtk4-export-state COMMAND "${GTK4_DBUS_RUN_SESSION}" --
+        "${CMAKE_COMMAND}" -E env APPMENU4_DISABLE=1 APPMENU4_HIDE=0 G_DEBUG=fatal-criticals
+        $<TARGET_FILE:appmenu4-export-state>)
+    set_tests_properties(gtk4-export-state PROPERTIES TIMEOUT 20)
 
     # Exercise the generated startup script without requiring an installation.
     set(gtk4_root "${CMAKE_CURRENT_BINARY_DIR}/session-test")

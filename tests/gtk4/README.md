@@ -55,7 +55,9 @@ editing actions follow the focused widget. GtkTextView exposes undo/redo
 availability via its buffer. Single-line GtkText fields expose whether undo
 is enabled but keep the actual history private. If a global Undo or Redo
 request produces no change, the module disables that direction until the
-field changes. Availability before the first request remains an estimate.
+field changes. Ordinary edits disable Redo. Replay through the global menu
+or the field's GTK undo/redo shortcuts preserves possible redo history.
+Availability before the first request and after replay remains an estimate.
 The module records no text and never performs a speculative edit.
 
 For widget action groups inserted after mapping, GTK resolves each action
@@ -105,7 +107,9 @@ If GTK fails to resolve an activation, the local bar is restored.
 
 Run `ctest -V -R 'gtk4-(lifecycle|hiding)'` from the CMake build directory with a
 graphical display. CTest creates a private bus for the test registrar.
-Do not start the lifecycle binary directly on your desktop bus.
+Run both lifecycle and export-state through CTest on isolated buses.
+The export-state test covers delayed registrar availability, shared lazy
+menus, empty command trees and duplicate mnemonics without requiring KWin.
 The test shares a menu between two windows, changes the model, remaps one
 window and closes twenty more windows with updates pending. The separate
 gtk4-hiding test checks the Wayland registry before starting. It requires the

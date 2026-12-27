@@ -82,7 +82,7 @@ int main(int argc, char **argv)
     present(app, model, &second);
     if (hiding) {
         /* Owning the name without the registrar interface must not hide a bar. */
-        drain(180);
+        drain(1000); /* Beyond the original 750 ms retry window. */
         g_assert_true(gtk_widget_get_visible(bar));
         g_autoptr(GDBusNodeInfo) api = g_dbus_node_info_new_for_xml(
             "<node><interface name='com.canonical.AppMenu.Registrar'>"
@@ -158,6 +158,14 @@ int main(int argc, char **argv)
         g_menu_item_set_attribute(item, "submenu-action", "s", "app.lazy");
         g_menu_append_item(model, item);
         expect_visible(bar, FALSE);
+        g_menu_remove_all(sub);
+        expect_visible(bar, TRUE);
+        g_menu_append(empty, "Loaded", "app.test");
+        expect_visible(bar, FALSE);
+        g_menu_remove_all(empty);
+        expect_visible(bar, TRUE);
+        g_menu_append(sub, "Test", "app.test");
+        expect_visible(bar, FALSE);
         g_action_map_remove_action(G_ACTION_MAP(app), "lazy");
         expect_visible(bar, TRUE);
         g_menu_remove(model, 1);
@@ -169,6 +177,23 @@ int main(int argc, char **argv)
     expect_visible(bar, TRUE);
     gtk_window_destroy(first);
     gtk_window_destroy(second);
+
+    /* The second bar stays mapped when the active one is removed. */
+    GtkWindow *window = GTK_WINDOW(gtk_application_window_new(app));
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_window_set_child(window, box);
+    GtkWidget *a = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+    GtkWidget *b = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+    gtk_box_append(GTK_BOX(box), a);
+    gtk_window_present(window);
+    gtk_box_append(GTK_BOX(box), b);
+    g_assert_true(gtk_widget_get_mapped(b));
+    g_assert_nonnull(g_object_get_data(G_OBJECT(a), "appmenu4-export"));
+    g_assert_null(g_object_get_data(G_OBJECT(b), "appmenu4-export"));
+    gtk_box_remove(GTK_BOX(box), a);
+    drain(100);
+    g_assert_nonnull(g_object_get_data(G_OBJECT(b), "appmenu4-export"));
+    gtk_window_destroy(window);
 
     /* Close with pending registration, model rebuild and action signals. */
     for (int i = 0; i < 20; i++) {
