@@ -154,15 +154,6 @@ static gboolean history_shortcut(GtkText *text)
     return FALSE;
 }
 
-static void history_changed(GtkText *text, History *history)
-{
-    history->revision++;
-    history->undo_empty = FALSE;
-    /* Ordinary edits discard the redo stack. Undo/redo themselves also
-     * emit changed, possibly more than once for the same operation. */
-    history->redo_empty = !history->replaying && !history_shortcut(text);
-}
-
 static void history_reset(GtkText *text, GParamSpec *property, History *history)
 {
     history->revision++;
@@ -175,9 +166,18 @@ static gboolean note_text_change(GSignalInvocationHint *hint, guint n,
                                  const GValue *values, gpointer data)
 {
     GObject *field = g_value_get_object(values);
-    if (GTK_IS_TEXT(field) && !g_object_get_data(field, KEY "-edited") &&
-        !g_object_get_data(field, KEY "-history"))
-        g_object_set_data(field, KEY "-edited", GINT_TO_POINTER(1));
+    if (!GTK_IS_TEXT(field)) return TRUE;
+    History *history = g_object_get_data(field, KEY "-history");
+    if (!history) {
+        if (!g_object_get_data(field, KEY "-edited"))
+            g_object_set_data(field, KEY "-edited", GINT_TO_POINTER(1));
+        return TRUE;
+    }
+    history->revision++;
+    history->undo_empty = FALSE;
+    /* Ordinary edits discard the redo stack. Undo/redo themselves also
+     * emit changed, possibly more than once for the same operation. */
+    history->redo_empty = !history->replaying && !history_shortcut(GTK_TEXT(field));
     return TRUE;
 }
 
@@ -198,7 +198,6 @@ static History *text_history(GtkWidget *text)
             !g_object_get_data(G_OBJECT(text), KEY "-edited"))
             history->undo_empty = history->redo_empty = TRUE;
         g_object_set_data_full(G_OBJECT(text), KEY "-history", history, g_free);
-        g_signal_connect(text, "changed", G_CALLBACK(history_changed), history);
         g_signal_connect(text, "notify::enable-undo", G_CALLBACK(history_reset), history);
     }
     return history;
