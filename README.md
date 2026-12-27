@@ -210,6 +210,8 @@ while the local bar is hidden.
 Menu entries export themed, embedded and GResource icons as PNG
 (`icon-data`) at 16 logical pixels scaled for the window. Themed icons
 also retain `icon-name` even if the application cannot load the image.
+Symbolic icons use the bar’s foreground color and preserve the original alpha
+mask. Multicolor symbolic accents are rendered in that same foreground color.
 File paths supplied by menu models are ignored because models can be imported.
 
 Boolean `win.` and `app.` actions can populate lazy submenus through

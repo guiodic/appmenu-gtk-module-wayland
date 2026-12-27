@@ -115,6 +115,9 @@ static void check_icons(GtkWidget *bar, int scale)
     g_assert_cmpint(gdk_pixbuf_get_height(result), ==, 8 * scale);
     g_assert_true(gdk_pixbuf_get_has_alpha(result));
     g_assert_cmpuint(gdk_pixbuf_read_pixels(result)[3], ==, 0x80);
+    color_symbolic(result, &(GdkRGBA){1, 0.5, 0, 0.5});
+    const guint8 tinted[] = {255, 128, 0, 64};
+    g_assert_cmpmem(gdk_pixbuf_read_pixels(result), 4, tinted, sizeof tinted);
     g_object_unref(item);
 }
 

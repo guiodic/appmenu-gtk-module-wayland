@@ -872,6 +872,8 @@ typedef struct {
     GWeakRef item;
     GIcon *source;
     int pixels;
+    gboolean symbolic;
+    GdkRGBA foreground;
 } IconRequest;
 
 static void free_icon_request(gpointer data)
@@ -880,6 +882,24 @@ static void free_icon_request(gpointer data)
     g_weak_ref_clear(&request->item);
     g_object_unref(request->source);
     g_free(request);
+}
+
+/* Symbolic artwork supplies coverage, the widget supplies the color.
+ * Only touch the worker's private pixbuf here, never the widget. */
+static void color_symbolic(GdkPixbuf *image, const GdkRGBA *color)
+{
+    guint8 rgb[] = {
+        CLAMP(color->red, 0, 1) * 255 + 0.5,
+        CLAMP(color->green, 0, 1) * 255 + 0.5,
+        CLAMP(color->blue, 0, 1) * 255 + 0.5
+    };
+    for (int y = 0; y < gdk_pixbuf_get_height(image); y++) {
+        guint8 *pixel = gdk_pixbuf_get_pixels(image) + y * gdk_pixbuf_get_rowstride(image);
+        for (int x = 0; x < gdk_pixbuf_get_width(image); x++, pixel += 4) {
+            memcpy(pixel, rgb, sizeof rgb);
+            pixel[3] = pixel[3] * CLAMP(color->alpha, 0, 1) + 0.5;
+        }
+    }
 }
 
 static GBytes *load_png(IconRequest *request, GCancellable *cancel)
@@ -898,6 +918,10 @@ static GBytes *load_png(IconRequest *request, GCancellable *cancel)
     g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream_at_scale(
         stream, pixels, pixels, TRUE, cancel, NULL);
     if (!image || g_cancellable_is_cancelled(cancel)) return NULL;
+    if (request->symbolic) {
+        if (!gdk_pixbuf_get_has_alpha(image)) return NULL;
+        color_symbolic(image, &request->foreground);
+    }
     char *png = NULL;
     gsize length;
     if (!gdk_pixbuf_save_to_buffer(image, &png, &length, "png", NULL, NULL)) return NULL;
@@ -929,6 +953,7 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
 {
     g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
     const int size = 16;
+    gboolean symbolic = FALSE;
 
     if (G_IS_THEMED_ICON(icon)) {
         const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
@@ -941,6 +966,7 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
         if (!*names) return;
         g_autoptr(GtkIconPaintable) paintable = gtk_icon_theme_lookup_by_gicon(
             theme, icon, size, scale, gtk_widget_get_direction(bar), 0);
+        symbolic = gtk_icon_paintable_is_symbolic(paintable);
         g_autoptr(GFile) file = gtk_icon_paintable_get_file(paintable);
         if (!file) return;
         g_clear_object(&icon);
@@ -957,6 +983,14 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
     g_weak_ref_init(&request->item, item);
     request->source = g_steal_pointer(&icon);
     request->pixels = size * scale;
+    request->symbolic = symbolic;
+    if (symbolic) {
+#if GTK_CHECK_VERSION(4, 10, 0)
+        gtk_widget_get_color(bar, &request->foreground);
+#else
+        gtk_style_context_get_color(gtk_widget_get_style_context(bar), &request->foreground);
+#endif
+    }
     g_autoptr(GTask) task = g_task_new(NULL, cancel, icon_ready, NULL);
     g_task_set_task_data(task, request, free_icon_request);
     g_task_set_priority(task, G_PRIORITY_LOW);
