@@ -989,6 +989,8 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
 static void cleanup(gpointer data)
 {
     Export *e = data;
+    /* Removing a controller does not disconnect it if another owner keeps it. */
+    g_signal_handlers_disconnect_by_data(e->keys, e);
     g_object_set_data(G_OBJECT(e->pending), KEY, NULL);
     g_cancellable_cancel(e->pending);
     g_object_unref(e->pending);
@@ -1000,17 +1002,21 @@ static void cleanup(gpointer data)
     if (e->registry) wl_registry_destroy(e->registry);
     g_signal_handlers_disconnect_by_data(e->window, e);
     g_signal_handlers_disconnect_by_data(e->bar, e);
-    disconnect_models(e);
     g_clear_object(&e->edit_watch);
+    disconnect_models(e);
     g_ptr_array_unref(e->edit_filters);
     g_ptr_array_unref(e->edits);
     g_ptr_array_unref(e->models);
-    g_ptr_array_unref(e->submenus);
     g_object_set_data(G_OBJECT(e->window), KEY, NULL);
-    gtk_widget_remove_controller(GTK_WIDGET(e->window), e->keys);
+    if (gtk_event_controller_get_widget(e->keys) == GTK_WIDGET(e->window))
+        gtk_widget_remove_controller(GTK_WIDGET(e->window), e->keys);
+    g_clear_object(&e->keys);
     g_clear_object(&e->root);
     g_clear_object(&e->server);
     g_clear_object(&e->bus);
+    /* Closing an open submenu can synchronously run application code.
+     * Finish all access to the borrowed window and its controllers first. */
+    g_ptr_array_unref(e->submenus);
     g_free(e->path);
     g_free(e);
 }
@@ -1018,10 +1024,12 @@ static void cleanup(gpointer data)
 static void detach(GtkWidget *widget, Export *e)
 {
     if (widget == e->bar && e->hidden) return;
-    GtkWidget *bar = e->bar;
+    /* Model and controller observers may release either widget during cleanup. */
+    g_autoptr(GtkWindow) window = g_object_ref(e->window);
+    g_autoptr(GtkWidget) bar = g_object_ref(e->bar);
     gboolean restore = e->hidden;
     g_object_set_data(G_OBJECT(bar), KEY, NULL);
-    if (restore) gtk_widget_set_visible(bar, TRUE);
+    if (restore && !g_object_get_data(G_OBJECT(bar), KEY)) gtk_widget_set_visible(bar, TRUE);
 }
 
 static void root_changed(Export *e)
@@ -1082,7 +1090,7 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     e->path = g_strdup_printf("/org/appmenu/gtk4/window%u", ++serial);
     e->keys = gtk_event_controller_key_new();
     g_signal_connect(e->keys, "key-pressed", G_CALLBACK(mnemonic), e);
-    gtk_widget_add_controller(GTK_WIDGET(window), e->keys);
+    gtk_widget_add_controller(GTK_WIDGET(window), g_object_ref(e->keys));
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
     e->edit_filters = g_ptr_array_new_with_free_func(g_free);
     e->edits = g_ptr_array_new();

@@ -96,7 +96,24 @@ int main(int argc, char **argv)
     expect_visible(bar, !hiding);
     g_menu_append(sub, "Another", "app.test");
     drain(100);
+    /* A controller observer can keep the detached controller alive. */
+    gpointer export = g_object_get_data(G_OBJECT(first), "appmenu4-export");
+    g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(GTK_WIDGET(first));
+    g_autoptr(GtkEventController) keys = NULL;
+    gulong handler = 0;
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); i++) {
+        g_autoptr(GtkEventController) controller = g_list_model_get_item(controllers, i);
+        if (!GTK_IS_EVENT_CONTROLLER_KEY(controller)) continue;
+        handler = g_signal_handler_find(controller, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, export);
+        if (handler) {
+            keys = g_steal_pointer(&controller);
+            break;
+        }
+    }
+    g_assert_nonnull(keys);
     gtk_widget_set_visible(GTK_WIDGET(first), FALSE);
+    g_assert_null(gtk_event_controller_get_widget(keys));
+    g_assert_false(g_signal_handler_is_connected(keys, handler));
     g_assert_null(g_object_get_data(G_OBJECT(first), "appmenu4-export"));
     g_assert_true(gtk_widget_get_visible(bar));
     g_assert_nonnull(g_object_get_data(G_OBJECT(second), "appmenu4-export"));

@@ -145,6 +145,9 @@ expect Medium toggle-state 0
 call Event "$(item Example)" clicked '<0>' 0
 expect Example enabled false
 expect Added enabled false
+# Unmapping must close an open submenu even without a client closed event.
+call Event "$(item Recent)" opened '<0>' 0
+expect Loaded enabled true
 # The demo checks the selection before remapping. CTest is the watchdog.
 kill -USR1 "$pid"
 for i in $(seq 1 70); do
@@ -159,6 +162,7 @@ if gdbus call --session -d "$name" -o "$old" -m com.canonical.dbusmenu.GetLayout
     exit 1
 fi
 call GetLayout 0 -1 "[]" | grep -q Added
+absent Loaded
 kill -USR2 "$pid"
 wait "$pid"
 pid=
