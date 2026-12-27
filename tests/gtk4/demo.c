@@ -163,6 +163,11 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     icon_item(commands, "Open", "document-open", "win.command::Open");
     icon_item(commands, "Save", "document-save", "win.command::Save");
     icon_item(commands, "Print", "document-print", "win.print");
+    g_autoptr(GdkPixbuf) swatch = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 16, 16);
+    gdk_pixbuf_fill(swatch, 0x3584e4ff);
+    g_autoptr(GMenuItem) blue = g_menu_item_new("Blue Swatch", "win.command::Blue");
+    g_menu_item_set_icon(blue, G_ICON(swatch));
+    g_menu_append_item(commands, blue);
     g_menu_append(commands, "Undo", "text.undo");
     g_menu_append(commands, "Redo", "text.redo");
     g_menu_append(commands, "Copy", "clipboard.copy");

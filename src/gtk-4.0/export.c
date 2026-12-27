@@ -866,6 +866,51 @@ typedef struct {
     MenuRow *path;
 } SectionState;
 
+static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized)
+{
+    g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
+    const int size = 16;
+    int scale = gtk_widget_get_scale_factor(bar);
+    g_autoptr(GFile) file = NULL;
+    if (G_IS_THEMED_ICON(icon)) {
+        const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
+        if (!names || !names[0]) return;
+        dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
+        GtkIconTheme *theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(bar));
+        /* Avoid exporting GTK's missing-image placeholder. */
+        while (*names && !gtk_icon_theme_has_icon(theme, *names)) names++;
+        if (!*names) return;
+        g_autoptr(GtkIconPaintable) paintable = gtk_icon_theme_lookup_by_gicon(
+            theme, icon, size, scale, gtk_widget_get_direction(bar), 0);
+        file = gtk_icon_paintable_get_file(paintable);
+    } else if (G_IS_FILE_ICON(icon)) {
+        file = g_object_ref(g_file_icon_get_file(G_FILE_ICON(icon)));
+    }
+
+    /* Menu layout runs on the GTK thread. Never fetch remote icon URIs. */
+    g_autoptr(GInputStream) stream = NULL;
+    if (G_IS_BYTES_ICON(icon)) {
+        stream = g_memory_input_stream_new_from_bytes(g_bytes_icon_get_bytes(G_BYTES_ICON(icon)));
+    } else if (file) {
+        g_autofree char *path = g_file_get_path(file);
+        if (!g_file_has_uri_scheme(file, "resource") &&
+            (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))) return;
+        stream = G_INPUT_STREAM(g_file_read(file, NULL, NULL));
+    }
+    if (!stream) return;
+    int pixels = size * scale;
+    g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream_at_scale(
+        stream, pixels, pixels, TRUE, NULL, NULL);
+    if (!image) return;
+    char *png = NULL;
+    gsize length;
+    if (gdk_pixbuf_save_to_buffer(image, &png, &length, "png", NULL, NULL)) {
+        g_autoptr(GBytes) bytes = g_bytes_new_take(png, length);
+        dbusmenu_menuitem_property_set_variant(item, "icon-data",
+            g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, bytes, TRUE));
+    }
+}
+
 static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
                          guint depth, const char *prefix, int parent_id,
                          SectionState *state)
@@ -926,14 +971,7 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         dbusmenu_menuitem_property_set(item, "label", label);
         g_autoptr(GVariant) serialized =
             g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ICON, NULL);
-        if (serialized) {
-            g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
-            if (G_IS_THEMED_ICON(icon)) {
-                const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
-                if (names && names[0])
-                    dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
-            }
-        }
+        if (serialized) export_icon(e->bar, item, serialized);
         if (sub) {
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
             append_model(e, item, sub, depth + 1, ns ? ns : prefix,
@@ -1016,6 +1054,7 @@ static gboolean rebuild(gpointer data)
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
     e->complete = TRUE;
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
+    observe(e, G_OBJECT(gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))), "changed");
     if (model) append_model(e, root, model, 0, NULL, 0, &(SectionState){0});
     g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
     /* Start observing after construction to avoid scheduling our own rebuild. */
@@ -1327,6 +1366,7 @@ static void connected(GObject *source, GAsyncResult *result, gpointer data)
     e->retries = 0;
     e->bus = g_steal_pointer(&bus);
     e->server = dbusmenu_server_new(e->path);
+    g_signal_connect_swapped(e->bar, "notify::scale-factor", G_CALLBACK(schedule), e);
     g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
     rebuild(e);
     e->verify = g_idle_add(verify, e);

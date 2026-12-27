@@ -84,7 +84,12 @@ Windows share an open count for application actions that accept the state
 change synchronously. GTK does not expose the identity of actions in inserted
 groups, so sharing a single such group across bars is unsupported.
 Clients that omit closed may leave the action open until
-teardown. Non-themed icons and custom widgets are not fully represented.
+teardown. Custom widgets are not fully represented.
+
+The demo’s Blue Swatch command carries an embedded icon. The D-Bus test
+checks its PNG signature in `icon-data` and the Save command’s `icon-name`.
+Theme and scale changes refresh the exported images. File icons are read
+from local files or GResources only. Unreadable images are omitted.
 
 The exporter evaluates hidden-when for win. and app. actions and the standard
 editing commands. action-missing still shows a disabled action, while

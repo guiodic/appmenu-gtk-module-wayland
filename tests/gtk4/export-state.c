@@ -55,6 +55,41 @@ static void check_text_history(void)
     g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 1);
 }
 
+static void check_icons(GtkWidget *bar)
+{
+    g_autoptr(GFileIOStream) output = NULL;
+    g_autoptr(GFile) file = g_file_new_tmp("appmenu-icon-XXXXXX", &output, NULL);
+    g_assert_nonnull(file);
+    g_autoptr(GdkPixbuf) source = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 64, 32);
+    gdk_pixbuf_fill(source, 0x12345680);
+    g_assert_true(gdk_pixbuf_save_to_stream(source,
+        g_io_stream_get_output_stream(G_IO_STREAM(output)), "png", NULL, NULL, NULL));
+    g_assert_true(g_io_stream_close(G_IO_STREAM(output), NULL, NULL));
+
+    g_autoptr(GIcon) icon = g_file_icon_new(file);
+    g_autoptr(GVariant) serialized = g_icon_serialize(icon);
+    DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+    export_icon(bar, item, serialized);
+    g_assert_true(g_file_delete(file, NULL, NULL));
+    GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
+    g_assert_nonnull(data);
+    g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
+    g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(data);
+    g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_bytes(bytes);
+    g_autoptr(GdkPixbuf) result = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+    g_assert_nonnull(result);
+    int scale = gtk_widget_get_scale_factor(bar);
+    g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
+    g_assert_cmpint(gdk_pixbuf_get_height(result), ==, 8 * scale);
+    g_assert_true(gdk_pixbuf_get_has_alpha(result));
+    g_object_unref(item);
+
+    item = dbusmenu_menuitem_new();
+    export_icon(bar, item, serialized);
+    g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+    g_object_unref(item);
+}
+
 int main(void)
 {
     check_registrar_limit();
@@ -95,6 +130,7 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
+    check_icons(e->bar);
     g_assert_true(e->complete);
 
     /* Publish the interface after the initial retries, keeping the same owner.
