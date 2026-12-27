@@ -35,10 +35,32 @@ static void check_registrar_limit(void)
     g_assert_false(registrar_has_api(over));
 }
 
+static void check_text_history(void)
+{
+    g_autoptr(GtkWidget) fresh = g_object_ref_sink(gtk_text_new());
+    g_assert_false(edit_enabled(fresh, "text.undo"));
+    g_assert_false(edit_enabled(fresh, "text.redo"));
+    int pos = 0;
+    gtk_editable_insert_text(GTK_EDITABLE(fresh), "a", -1, &pos);
+    g_assert_true(edit_enabled(fresh, "text.undo"));
+    g_assert_false(edit_enabled(fresh, "text.redo"));
+
+    /* A field may already have returned to empty before its first query. */
+    g_autoptr(GtkWidget) edited = g_object_ref_sink(gtk_text_new());
+    g_signal_emit_by_name(edited, "insert-at-cursor", "a");
+    gtk_widget_activate_action(edited, "text.undo", NULL);
+    g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 0);
+    g_assert_true(edit_enabled(edited, "text.redo"));
+    gtk_widget_activate_action(edited, "text.redo", NULL);
+    g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 1);
+}
+
 int main(void)
 {
     check_registrar_limit();
     gtk_init();
+    watch_initial_edits();
+    check_text_history();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
     g_autoptr(GSimpleAction) lazy = g_simple_action_new_stateful(

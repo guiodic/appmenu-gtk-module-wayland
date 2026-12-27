@@ -116,11 +116,34 @@ static void history_reset(GtkText *text, GParamSpec *property, History *history)
     history->undo_empty = history->redo_empty = TRUE;
 }
 
+/* An empty field may already have undo or redo history when focus first
+ * reaches it. Remember only whether a change preceded observation. */
+static gboolean note_text_change(GSignalInvocationHint *hint, guint n,
+                                 const GValue *values, gpointer data)
+{
+    GObject *field = g_value_get_object(values);
+    if (GTK_IS_TEXT(field) && !g_object_get_data(field, KEY "-edited") &&
+        !g_object_get_data(field, KEY "-history"))
+        g_object_set_data(field, KEY "-edited", GINT_TO_POINTER(1));
+    return TRUE;
+}
+
+void watch_initial_edits(void)
+{
+    gpointer iface = g_type_default_interface_ref(GTK_TYPE_EDITABLE);
+    g_signal_add_emission_hook(g_signal_lookup("changed", GTK_TYPE_EDITABLE),
+                               0, note_text_change, NULL, NULL);
+    g_type_default_interface_unref(iface);
+}
+
 static History *text_history(GtkWidget *text)
 {
     History *history = g_object_get_data(G_OBJECT(text), KEY "-history");
     if (!history) {
         history = g_new0(History, 1);
+        if (!gtk_text_get_text_length(GTK_TEXT(text)) &&
+            !g_object_get_data(G_OBJECT(text), KEY "-edited"))
+            history->undo_empty = history->redo_empty = TRUE;
         g_object_set_data_full(G_OBJECT(text), KEY "-history", history, g_free);
         g_signal_connect(text, "changed", G_CALLBACK(history_changed), history);
         g_signal_connect(text, "notify::enable-undo", G_CALLBACK(history_reset), history);

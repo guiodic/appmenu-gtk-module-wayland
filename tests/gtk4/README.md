@@ -57,7 +57,10 @@ is enabled but keep the actual history private. If a global Undo or Redo
 request produces no change, the module disables that direction until the
 field changes. Ordinary edits disable Redo. Replay through the global menu
 or the field's GTK undo/redo shortcuts preserves possible redo history.
-Availability before the first request and after replay remains an estimate.
+Undo and Redo start disabled for empty fields with no observed edits.
+The module remembers whether a field changed before the first query, so
+undoing back to empty can still leave Redo available. History that predates
+module loading and the remaining depth after replay cannot be determined.
 The module records no text and never performs a speculative edit.
 
 For widget action groups inserted after mapping, GTK resolves each action
