@@ -163,6 +163,9 @@ if gdbus call --session -d "$name" -o "$old" -m com.canonical.dbusmenu.GetLayout
 fi
 call GetLayout 0 -1 "[]" | grep -q Added
 absent Loaded
+# Exercise window destruction from the close callback during teardown.
+call Event "$(item Recent)" opened '<0>' 0
+expect Loaded enabled true
 kill -USR2 "$pid"
 wait "$pid"
 pid=

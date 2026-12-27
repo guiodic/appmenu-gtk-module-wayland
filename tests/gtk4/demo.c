@@ -220,6 +220,16 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     gtk_box_append(GTK_BOX(panel), status);
 }
 
+static void destroy_on_close(GSimpleAction *action, GVariant *state, gpointer data)
+{
+    GtkWidget **window = data;
+    g_assert_false(g_variant_get_boolean(state));
+    gboolean detached = !g_object_get_data(G_OBJECT(*window), "appmenu4-export");
+    gtk_window_destroy(GTK_WINDOW(*window));
+    *window = NULL;
+    g_assert_true(detached);
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "--interactive";
@@ -278,5 +288,17 @@ int main(int argc, char **argv)
     g_main_loop_unref(loop);
     if (check_input)
         g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(entry)), ==, "Ciao42");
-    gtk_window_destroy(GTK_WINDOW(window));
+    if (dbus) {
+        /* Removing the bar closes Recent. The application may destroy its
+         * window synchronously from the submenu change-state handler. */
+        GAction *lazy = g_action_map_lookup_action(G_ACTION_MAP(window), "lazy");
+        g_autoptr(GVariant) open = g_action_get_state(lazy);
+        g_assert_true(g_variant_get_boolean(open));
+        g_signal_connect(lazy, "change-state", G_CALLBACK(destroy_on_close), &window);
+        g_autoptr(GtkWidget) bar = g_object_ref(gtk_widget_get_first_child(box));
+        gtk_widget_set_visible(bar, FALSE);
+        g_assert_null(window);
+    } else {
+        gtk_window_destroy(GTK_WINDOW(window));
+    }
 }
