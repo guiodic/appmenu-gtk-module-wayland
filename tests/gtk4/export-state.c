@@ -1,5 +1,6 @@
 /* Exercise private export state without requiring a KWin appmenu binding. */
 #include <gio/gio.h>
+#include <glib/gstdio.h>
 
 /* Pause only the selected request, after the worker has opened its stream.
  * Keep this synchronization out of the installed module. */
@@ -122,6 +123,69 @@ static void check_icon_limits(GtkWidget *bar)
     g_object_unref(item);
 }
 
+static GdkPixbuf *decode_icon(DbusmenuMenuitem *item)
+{
+    GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
+    g_assert_nonnull(data);
+    g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
+    g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(data);
+    g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_bytes(bytes);
+    GdkPixbuf *result = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+    g_assert_nonnull(result);
+    return result;
+}
+
+static void check_symbolic_icon(GtkWidget *bar)
+{
+    g_autofree char *dir = g_dir_make_tmp("appmenu-theme-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    g_autofree char *theme_dir = g_build_filename(dir, "hicolor", NULL);
+    g_autofree char *actions = g_build_filename(theme_dir, "actions", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(actions, 0700), ==, 0);
+    g_autofree char *index_path = g_build_filename(theme_dir, "index.theme", NULL);
+    g_assert_true(g_file_set_contents(index_path,
+        "[Icon Theme]\nName=Hicolor\nDirectories=actions\n[actions]\nSize=16\nType=Fixed\n", -1, NULL));
+    g_autofree char *path = g_build_filename(actions, "appmenu-test-symbolic.symbolic.png", NULL);
+    g_autoptr(GdkPixbuf) mask = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 16, 16);
+    gdk_pixbuf_fill(mask, 0x00000080);
+    g_assert_true(gdk_pixbuf_save(mask, path, "png", NULL, NULL));
+
+    GdkDisplay *display = gtk_widget_get_display(bar);
+    GtkIconTheme *theme = gtk_icon_theme_get_for_display(display);
+    g_auto(GStrv) paths = gtk_icon_theme_get_search_path(theme);
+    gtk_icon_theme_set_search_path(theme, (const char *[]){dir, NULL});
+    g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
+    const char *style = "menubar { color: #ff8000; }";
+#if GTK_CHECK_VERSION(4, 12, 0)
+    gtk_css_provider_load_from_string(css, style);
+#else
+    gtk_css_provider_load_from_data(css, style, -1);
+#endif
+    gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+    g_autoptr(GIcon) icon = g_themed_icon_new("appmenu-test-symbolic");
+    g_autoptr(GVariant) serialized = g_icon_serialize(icon);
+    DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+    IconLayout layout = { .cancel = g_cancellable_new() };
+    int scale = gtk_widget_get_scale_factor(bar);
+    g_print("GTK menu scale: %d\n", scale);
+    export_icon(bar, item, serialized, scale, &layout);
+    drain_icons(layout.cancel);
+    g_autoptr(GdkPixbuf) result = decode_icon(item);
+    g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
+    const guint8 tinted[] = {255, 128, 0, 128};
+    g_assert_true(gdk_pixbuf_get_has_alpha(result));
+    g_assert_cmpmem(gdk_pixbuf_read_pixels(result), 4, tinted, sizeof tinted);
+    g_object_unref(item);
+    gtk_style_context_remove_provider_for_display(display, GTK_STYLE_PROVIDER(css));
+    gtk_icon_theme_set_search_path(theme, (const char *const *)paths);
+    g_assert_cmpint(g_remove(path), ==, 0);
+    g_assert_cmpint(g_remove(index_path), ==, 0);
+    g_assert_cmpint(g_rmdir(actions), ==, 0);
+    g_assert_cmpint(g_rmdir(theme_dir), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void check_icons(GtkWidget *bar, int scale)
 {
     g_autoptr(GFileIOStream) output = NULL;
@@ -168,20 +232,11 @@ static void check_icons(GtkWidget *bar, int scale)
     drain_icons(g_steal_pointer(&layout.cancel));
     g_assert_null(g_weak_ref_get(&weak));
     g_weak_ref_clear(&weak);
-    GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
-    g_assert_nonnull(data);
-    g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
-    g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(data);
-    g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_bytes(bytes);
-    g_autoptr(GdkPixbuf) result = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
-    g_assert_nonnull(result);
+    g_autoptr(GdkPixbuf) result = decode_icon(item);
     g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
     g_assert_cmpint(gdk_pixbuf_get_height(result), ==, 8 * scale);
     g_assert_true(gdk_pixbuf_get_has_alpha(result));
     g_assert_cmpuint(gdk_pixbuf_read_pixels(result)[3], ==, 0x80);
-    color_symbolic(result, &(GdkRGBA){1, 0.5, 0, 0.5});
-    const guint8 tinted[] = {255, 128, 0, 64};
-    g_assert_cmpmem(gdk_pixbuf_read_pixels(result), 4, tinted, sizeof tinted);
     g_object_unref(item);
 }
 
@@ -225,9 +280,12 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
+    check_symbolic_icon(e->bar);
     check_icon_limits(e->bar);
-    check_icons(e->bar, 1);
-    check_icons(e->bar, 2);
+    int scale = gtk_widget_get_scale_factor(e->bar);
+    check_icons(e->bar, scale);
+    if (scale != 1) check_icons(e->bar, 1);
+    if (scale != 2) check_icons(e->bar, 2);
     g_assert_true(e->complete);
 
     /* Publish the interface after the initial retries, keeping the same owner.

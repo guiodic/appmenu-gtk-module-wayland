@@ -88,7 +88,9 @@ teardown. Custom widgets are not fully represented.
 
 The demo’s Blue Swatch command carries an embedded icon. The D-Bus test
 decodes its PNG from `icon-data`, checks its color and verifies Save’s `icon-name`.
-The export-state test checks transparency and dimensions at 1× and 2×.
+The export-state test checks transparency and dimensions at 1×, 2× and the
+current display scale. It loads a symbolic icon from a temporary theme and
+checks the foreground color and alpha in the exported PNG.
 Each layout queues at most 128 icon loads across all submenus. Embedded
 images are limited to 1 MiB each and 8 MiB in total. Over-budget entries
 keep their commands and any theme names.
