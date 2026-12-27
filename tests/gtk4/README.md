@@ -68,8 +68,9 @@ name and target in a popover that is never shown. The module watches the
 rows for availability and sensitivity changes. Duplicate labels are safe.
 This relies on GTK exposing actionable rows in its menu widget hierarchy.
 Unresolved commands without a shortcut keep the local bar available.
-For win. and app. groups the exporter reads action state directly. For
-private groups it checks the row layout and inspects the runtime types of
+Command state follows the same GTK lookup as activation, including win.
+and app. actions shadowed by a group on the bar. The exporter checks the
+row layout and inspects the runtime types of
 GTK's internal role and active properties. The check and radio roles follow
 notify::active without rebuilding the menu. If the layout or properties are
 unrecognized, the local bar stays available. This fallback was tested with

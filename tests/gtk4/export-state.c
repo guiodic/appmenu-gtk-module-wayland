@@ -195,6 +195,25 @@ int main(void)
         g_assert_nonnull(row);
         g_assert_cmpint(dbusmenu_menuitem_property_get_bool(row, "enabled"), ==, enabled);
     }
+
+    /* The bar shadows the window action with the same detailed name. */
+    g_autoptr(GSimpleAction) outer = g_simple_action_new_stateful(
+        "flag", NULL, g_variant_new_boolean(FALSE));
+    g_autoptr(GSimpleAction) inner = g_simple_action_new_stateful(
+        "flag", NULL, g_variant_new_boolean(TRUE));
+    g_simple_action_set_enabled(outer, FALSE);
+    g_action_map_add_action(G_ACTION_MAP(e->window), G_ACTION(outer));
+    g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(inner));
+    gtk_widget_insert_action_group(e->bar, "win", G_ACTION_GROUP(group));
+    g_menu_append(empty, "Flag", "win.flag");
+    wait_for_idle();
+    heading = dbusmenu_menuitem_get_children(e->root)->data;
+    DbusmenuMenuitem *flag = g_list_last(dbusmenu_menuitem_get_children(heading))->data;
+    g_assert_true(dbusmenu_menuitem_property_get_bool(flag, "enabled"));
+    g_assert_cmpint(dbusmenu_menuitem_property_get_int(flag, "toggle-state"), ==, 1);
+    g_signal_emit_by_name(flag, "item-activated", 0u);
+    g_assert_false(is_open(G_ACTION(inner)));
+    g_assert_cmpint(dbusmenu_menuitem_property_get_int(flag, "toggle-state"), ==, 0);
     gtk_window_destroy(e->window);
     return 0;
 }

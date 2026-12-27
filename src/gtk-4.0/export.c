@@ -359,22 +359,6 @@ static void disconnect_models(Export *e)
     g_clear_object(&e->probe_model);
 }
 
-static void enabled_changed(GActionGroup *group, const char *name,
-                            gboolean enabled, DbusmenuMenuitem *item)
-{
-    dbusmenu_menuitem_property_set_bool(item, "enabled", enabled);
-}
-
-static void state_changed(GActionGroup *group, const char *name,
-                          GVariant *state, DbusmenuMenuitem *item)
-{
-    GVariant *target = g_object_get_data(G_OBJECT(item), "appmenu4-target");
-    if (!target && !g_variant_is_of_type(state, G_VARIANT_TYPE_BOOLEAN)) return;
-    gboolean active = target ? g_variant_equal(state, target) : g_variant_get_boolean(state);
-    dbusmenu_menuitem_property_set(item, "toggle-type", target ? "radio" : "checkmark");
-    dbusmenu_menuitem_property_set_int(item, "toggle-state", active);
-}
-
 static gboolean set_shortcut(DbusmenuMenuitem *item, guint key, GdkModifierType mods)
 {
     const char *name = gdk_keyval_name(key);
@@ -687,11 +671,6 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, GMenuModel *source,
     return item;
 }
 
-static gboolean valid_target(const GVariantType *parameter, GVariant *target)
-{
-    return parameter ? target && g_variant_is_of_type(target, parameter) : !target;
-}
-
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
                         int index, char *name, GtkWidget *row)
 {
@@ -708,42 +687,18 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         return;
     }
 
-    gpointer group = action_group(e, name);
-    if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
-        gboolean has_shortcut = window_shortcut(e->window, item, a);
-        a->fallback = TRUE;
-        if (row) {
-            probe_sensitive_changed(row, NULL, item);
-            g_signal_connect_object(row, "notify::sensitive", G_CALLBACK(probe_sensitive_changed), item, 0);
-            bind_probe_state(e, row, item);
-            if (!has_shortcut) shortcut(gtk_window_get_application(e->window), item, a);
-            return;
-        }
-        if (has_shortcut) return;
-        dbusmenu_menuitem_property_set_bool(item, "enabled", FALSE);
+    gboolean has_shortcut = window_shortcut(e->window, item, a);
+    a->fallback = TRUE;
+    if (row) {
+        probe_sensitive_changed(row, NULL, item);
+        g_signal_connect_object(row, "notify::sensitive", G_CALLBACK(probe_sensitive_changed), item, 0);
+        bind_probe_state(e, row, item);
+        if (!has_shortcut) shortcut(gtk_window_get_application(e->window), item, a);
+    } else if (!has_shortcut) {
         if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 unresolved %s\n", name);
-        e->complete = FALSE;
-        return;
-    }
-    const char *key = name + 4;
-    if (!valid_target(g_action_group_get_action_parameter_type(group, key), a->target)) {
         g_signal_handlers_disconnect_by_func(item, activate, a);
         dbusmenu_menuitem_property_set_bool(item, "enabled", FALSE);
         e->complete = FALSE;
-        return;
-    }
-    shortcut(gtk_window_get_application(e->window), item, a);
-    g_autofree char *enabled = g_strconcat("action-enabled-changed::", key, NULL);
-    g_signal_connect_object(group, enabled, G_CALLBACK(enabled_changed), item, 0);
-    enabled_changed(group, key, g_action_group_get_action_enabled(group, key), item);
-    g_autoptr(GVariant) state = g_action_group_get_action_state(group, key);
-    if (state) {
-        if (a->target)
-            g_object_set_data_full(G_OBJECT(item), "appmenu4-target",
-                                   g_variant_ref(a->target), (GDestroyNotify)g_variant_unref);
-        g_autofree char *changed = g_strconcat("action-state-changed::", key, NULL);
-        g_signal_connect_object(group, changed, G_CALLBACK(state_changed), item, 0);
-        state_changed(group, key, state, item);
     }
 }
 
@@ -777,30 +732,14 @@ static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char 
         return filter->hidden;
     }
 
-    gpointer group = action_group(e, name);
-    gboolean enabled;
-    const GVariantType *parameter;
     if (row) {
         /* Only action-disabled changes the structure on sensitivity updates.
          * Observe even when the row is currently omitted. */
         if (disabled) observe(e, G_OBJECT(row), "notify::sensitive");
         return disabled && !gtk_widget_get_sensitive(row);
     }
-    if (!G_IS_ACTION_GROUP(group)) {
-        if (!e->probe_rows) e->complete = FALSE;
-        return TRUE;
-    }
-    if (!g_action_group_query_action(group, name + 4, &enabled, &parameter,
-                                     NULL, NULL, NULL))
-        return TRUE;
-    if (!valid_target(parameter, target))
-        return TRUE;
-    if (!disabled) return FALSE;
-
-    /* Watch even when no DBusMenu item exists to receive enabled changes. */
-    g_autofree char *signal = g_strconcat("action-enabled-changed::", name + 4, NULL);
-    observe(e, group, signal);
-    return !enabled;
+    if (!e->probe_rows) e->complete = FALSE;
+    return TRUE;
 }
 
 typedef struct {
@@ -835,12 +774,11 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         g_autofree char *name = qualified_name(model, i, "action", prefix);
         GtkWidget *row = NULL;
         if (name && !editing_action(name)) {
-            gpointer group = action_group(e, name);
-            if (!G_IS_ACTION_GROUP(group) || !g_action_group_has_action(group, name + 4)) {
-                g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(
-                    model, i, G_MENU_ATTRIBUTE_TARGET, NULL);
-                row = probe_action(e, name, target);
-            }
+            /* Even win. and app. may be shadowed closer to the bar.
+             * Let GTK resolve the target and state in the activation scope. */
+            g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(
+                model, i, G_MENU_ATTRIBUTE_TARGET, NULL);
+            row = probe_action(e, name, target);
         }
         if (item_hidden(e, model, i, name, row)) continue;
         g_autofree char *label = NULL;
