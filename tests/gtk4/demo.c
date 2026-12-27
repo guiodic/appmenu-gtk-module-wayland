@@ -238,6 +238,25 @@ static void destroy_on_close(GSimpleAction *action, GVariant *state, gpointer da
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "--interactive";
+    if (argc == 3 && g_str_equal(mode, "--check-icon")) {
+        g_autoptr(GVariant) reply = g_variant_parse(G_VARIANT_TYPE("(v)"), argv[2], NULL, NULL, NULL);
+        g_assert_nonnull(reply);
+        g_autoptr(GVariant) data = NULL;
+        g_variant_get(reply, "(v)", &data);
+        g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
+        g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(data);
+        gsize length;
+        const guint8 *png = g_bytes_get_data(bytes, &length);
+        g_assert_cmpuint(length, >=, 20);
+        g_assert_cmpmem(png, 8, "\x89PNG\r\n\x1a\n", 8);
+        g_assert_cmpmem(png + length - 8, 4, "IEND", 4);
+        g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_bytes(bytes);
+        g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+        g_assert_nonnull(image);
+        const guint8 blue[] = {0x35, 0x84, 0xe4};
+        g_assert_cmpmem(gdk_pixbuf_read_pixels(image), 3, blue, sizeof blue);
+        return 0;
+    }
     gboolean smoke = g_str_equal(mode, "--smoke");
     gboolean dbus = g_str_equal(mode, "--dbus");
     gboolean check_input = g_str_equal(mode, "--check-input");

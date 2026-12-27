@@ -70,7 +70,7 @@ static void drain_icons(GCancellable *cancel)
     g_weak_ref_clear(&ref);
 }
 
-static void check_icons(GtkWidget *bar)
+static void check_icons(GtkWidget *bar, int scale)
 {
     g_autoptr(GFileIOStream) output = NULL;
     g_autoptr(GFile) file = g_file_new_tmp("appmenu-icon-XXXXXX", &output, NULL);
@@ -85,7 +85,6 @@ static void check_icons(GtkWidget *bar)
     g_autoptr(GVariant) serialized = g_icon_serialize(icon);
     DbusmenuMenuitem *item = dbusmenu_menuitem_new();
     g_autoptr(GCancellable) cancel = g_cancellable_new();
-    int scale = gtk_widget_get_scale_factor(bar);
     export_icon(bar, item, serialized, scale, cancel);
     drain_icons(g_steal_pointer(&cancel));
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
@@ -115,6 +114,7 @@ static void check_icons(GtkWidget *bar)
     g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
     g_assert_cmpint(gdk_pixbuf_get_height(result), ==, 8 * scale);
     g_assert_true(gdk_pixbuf_get_has_alpha(result));
+    g_assert_cmpuint(gdk_pixbuf_read_pixels(result)[3], ==, 0x80);
     g_object_unref(item);
 }
 
@@ -158,7 +158,8 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
-    check_icons(e->bar);
+    check_icons(e->bar, 1);
+    check_icons(e->bar, 2);
     g_assert_true(e->complete);
 
     /* Publish the interface after the initial retries, keeping the same owner.

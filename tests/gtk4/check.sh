@@ -62,7 +62,7 @@ absent Loaded
 expect Save icon-name "'document-save'"
 expect Save icon-visible true
 expect "Blue Swatch" icon-visible true
-call GetProperty "$(item "Blue Swatch")" icon-data | grep -Fq "[byte 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,"
+"$demo" --check-icon "$(call GetProperty "$(item "Blue Swatch")" icon-data)"
 call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
 absent Optional
