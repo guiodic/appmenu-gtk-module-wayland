@@ -70,7 +70,11 @@ static void check_icons(GtkWidget *bar)
     g_autoptr(GVariant) serialized = g_icon_serialize(icon);
     DbusmenuMenuitem *item = dbusmenu_menuitem_new();
     export_icon(bar, item, serialized);
+    g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
     g_assert_true(g_file_delete(file, NULL, NULL));
+
+    g_autoptr(GVariant) embedded = g_icon_serialize(G_ICON(source));
+    export_icon(bar, item, embedded);
     GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
     g_assert_nonnull(data);
     g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
@@ -82,11 +86,6 @@ static void check_icons(GtkWidget *bar)
     g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
     g_assert_cmpint(gdk_pixbuf_get_height(result), ==, 8 * scale);
     g_assert_true(gdk_pixbuf_get_has_alpha(result));
-    g_object_unref(item);
-
-    item = dbusmenu_menuitem_new();
-    export_icon(bar, item, serialized);
-    g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
     g_object_unref(item);
 }
 

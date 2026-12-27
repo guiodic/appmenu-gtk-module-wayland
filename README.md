@@ -207,9 +207,10 @@ One mapped GtkPopoverMenuBar is exported per window. If it is removed,
 the first remaining mapped bar in widget order takes over. Hamburger menus
 are ignored. Repeating an Alt mnemonic cycles through matching headings
 while the local bar is hidden.
-Menu entries export themed, embedded and local file icons as PNG
+Menu entries export themed, embedded and GResource icons as PNG
 (`icon-data`) at 16 logical pixels scaled for the window. Themed icons
 also retain `icon-name` even if the application cannot load the image.
+File paths supplied by menu models are ignored because models can be imported.
 
 Boolean `win.` and `app.` actions can populate lazy submenus through
 `submenu-action`. A shared action stays open until the last exported submenu

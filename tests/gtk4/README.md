@@ -88,8 +88,8 @@ teardown. Custom widgets are not fully represented.
 
 The demo’s Blue Swatch command carries an embedded icon. The D-Bus test
 checks its PNG signature in `icon-data` and the Save command’s `icon-name`.
-Theme and scale changes refresh the exported images. File icons are read
-from local files or GResources only. Unreadable images are omitted.
+Theme and scale changes refresh the exported images. File icons supplied by menus are read
+from GResources only. Unreadable images are omitted.
 
 The exporter evaluates hidden-when for win. and app. actions and the standard
 editing commands. action-missing still shows a disabled action, while

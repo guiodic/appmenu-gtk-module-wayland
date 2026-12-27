@@ -884,7 +884,10 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
             theme, icon, size, scale, gtk_widget_get_direction(bar), 0);
         file = gtk_icon_paintable_get_file(paintable);
     } else if (G_IS_FILE_ICON(icon)) {
-        file = g_object_ref(g_file_icon_get_file(G_FILE_ICON(icon)));
+        /* A menu model can be imported. Never open a path supplied by it. */
+        GFile *resource = g_file_icon_get_file(G_FILE_ICON(icon));
+        if (!g_file_has_uri_scheme(resource, "resource")) return;
+        file = g_object_ref(resource);
     }
 
     /* Menu layout runs on the GTK thread. Never fetch remote icon URIs. */
