@@ -62,24 +62,48 @@ static void check_registrar_limit(void)
     g_assert_false(registrar_has_api(over));
 }
 
-static void check_text_history(void)
+static void check_text_actions(void)
 {
-    g_autoptr(GtkWidget) fresh = g_object_ref_sink(gtk_text_new());
-    g_assert_false(edit_enabled(fresh, "text.undo"));
-    g_assert_false(edit_enabled(fresh, "text.redo"));
-    int pos = 0;
-    gtk_editable_insert_text(GTK_EDITABLE(fresh), "a", -1, &pos);
-    g_assert_true(edit_enabled(fresh, "text.undo"));
-    g_assert_false(edit_enabled(fresh, "text.redo"));
+    g_autoptr(GtkWidget) text = g_object_ref_sink(gtk_text_new());
+    GtkEditable *field = GTK_EDITABLE(text);
+    gtk_editable_set_enable_undo(field, TRUE);
+    g_assert_true(edit_enabled(text, "text.undo"));
+    g_assert_true(edit_enabled(text, "text.redo"));
+    gtk_editable_set_enable_undo(field, FALSE);
+    g_assert_false(edit_enabled(text, "text.undo"));
+    gtk_editable_set_enable_undo(field, TRUE);
+    gtk_editable_set_editable(field, FALSE);
+    g_assert_false(edit_enabled(text, "text.redo"));
+    gtk_editable_set_editable(field, TRUE);
+    gtk_text_set_visibility(GTK_TEXT(text), FALSE);
+    g_assert_false(edit_enabled(text, "text.undo"));
+}
 
-    /* A field may already have returned to empty before its first query. */
-    g_autoptr(GtkWidget) edited = g_object_ref_sink(gtk_text_new());
-    g_signal_emit_by_name(edited, "insert-at-cursor", "a");
-    gtk_widget_activate_action(edited, "text.undo", NULL);
-    g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 0);
-    g_assert_true(edit_enabled(edited, "text.redo"));
-    gtk_widget_activate_action(edited, "text.redo", NULL);
-    g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 1);
+static void check_unresolved_shortcut(void)
+{
+    GtkWidget *window = gtk_window_new();
+    GtkEventController *keys = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(keys),
+        gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_s, GDK_CONTROL_MASK),
+                         gtk_named_action_new("win.save")));
+    gtk_widget_add_controller(window, keys);
+    g_autoptr(GMenu) model = g_menu_new();
+    g_autoptr(GMenu) file = g_menu_new();
+    g_menu_append(file, "Save", "win.save");
+    g_menu_append_submenu(model, "File", G_MENU_MODEL(file));
+    GtkWidget *bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+    gtk_window_set_child(GTK_WINDOW(window), bar);
+    gtk_window_present(GTK_WINDOW(window));
+    export_bar(GTK_WINDOW(window), bar);
+    Export *e = g_object_get_data(G_OBJECT(window), KEY);
+    g_assert_nonnull(e);
+    while (!e->root) g_main_context_iteration(NULL, TRUE);
+    DbusmenuMenuitem *heading = dbusmenu_menuitem_get_children(e->root)->data;
+    DbusmenuMenuitem *save = dbusmenu_menuitem_get_children(heading)->data;
+    g_assert_nonnull(dbusmenu_menuitem_property_get_variant(save, "shortcut"));
+    g_assert_false(dbusmenu_menuitem_property_get_bool(save, "enabled"));
+    g_assert_false(e->complete);
+    gtk_window_destroy(GTK_WINDOW(window));
 }
 
 static void icons_drained(gpointer data, GObject *object)
@@ -337,8 +361,8 @@ int main(void)
 {
     check_registrar_limit();
     gtk_init();
-    watch_initial_edits();
-    check_text_history();
+    check_text_actions();
+    check_unresolved_shortcut();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
     g_autoptr(GSimpleAction) lazy = g_simple_action_new_stateful(
@@ -395,19 +419,10 @@ int main(void)
         "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
     g_assert_cmpuint(registration, !=, 0);
     while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
-    g_dbus_connection_unregister_object(e->bus, registration);
-    /* Keep the same owner. Advance the periodic timer without sleeping. */
-    GSource *timer = g_main_context_find_source_by_id(NULL, e->registrar->timer);
-    g_assert_nonnull(timer);
-    g_source_set_ready_time(timer, 0);
-    while (e->registrar->ready) g_main_context_iteration(NULL, TRUE);
-    g_assert_nonnull(e->registrar->owner);
-    registration = g_dbus_connection_register_object(e->bus,
-        "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
-    g_assert_cmpuint(registration, !=, 0);
-    while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
+    g_assert_cmpuint(e->registrar->timer, ==, 0);
     g_dbus_connection_unregister_object(e->bus, registration);
     g_bus_unown_name(owner);
+    while (e->registrar->ready) g_main_context_iteration(NULL, TRUE);
 
     GList *headings = dbusmenu_menuitem_get_children(e->root);
     DbusmenuMenuitem *selected = NULL;

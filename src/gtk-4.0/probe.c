@@ -40,7 +40,6 @@ G_MODULE_EXPORT void g_io_module_load(GIOModule *module)
         g_signal_add_emission_hook(g_signal_lookup("map", GTK_TYPE_WIDGET),
                                    0, mapped, NULL, NULL);
         g_type_class_unref(klass);
-        watch_initial_edits();
         if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 loaded\n");
         g_once_init_leave(&initialized, 1);
     }
