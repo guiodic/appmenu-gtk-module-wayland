@@ -161,6 +161,12 @@ static void check_theme_icons(GtkWidget *bar)
     gdk_pixbuf_fill(mask, 0xff8000ff);
     g_assert_true(gdk_pixbuf_save(mask, rtl, "png", NULL, NULL));
 
+    g_autofree char *palette = g_build_filename(actions, "palette.svg", NULL);
+    g_assert_true(g_file_set_contents(palette,
+        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
+        "<style id='current-color-scheme'>.ColorScheme-Text {color:#232629}</style>"
+        "<rect class='ColorScheme-Text' width='16' height='16' fill='currentColor'/></svg>",
+        -1, NULL));
     g_autoptr(GtkIconTheme) theme = gtk_icon_theme_new();
     gtk_icon_theme_set_theme_name(theme, "hicolor");
     gtk_icon_theme_set_search_path(theme, (const char *[]){dir, NULL});
@@ -213,6 +219,19 @@ static void check_theme_icons(GtkWidget *bar)
         assert_pixel_channels(result, 0, colors[i], sizeof colors[i]);
         g_object_unref(item);
     }
+    if (gtk_icon_theme_has_icon(theme, "palette")) {
+        g_autoptr(GIcon) icon = g_themed_icon_new("palette");
+        g_autoptr(GVariant) value = g_icon_serialize(icon);
+        DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+        IconLayout layout = { .cancel = g_cancellable_new(), .theme = theme };
+        export_icon(bar, item, value, scale, &layout);
+        drain_icons(layout.cancel);
+        g_assert_cmpuint(layout.requests, ==, 1);
+        g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, "palette");
+        g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+        g_object_unref(item);
+    }
+    g_assert_cmpint(g_remove(palette), ==, 0);
     g_assert_cmpint(g_remove(ltr), ==, 0);
     g_assert_cmpint(g_remove(rtl), ==, 0);
     g_assert_cmpint(g_remove(regular), ==, 0);

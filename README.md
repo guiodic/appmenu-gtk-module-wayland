@@ -209,7 +209,8 @@ are ignored. Repeating an Alt mnemonic cycles through matching headings
 while the local bar is hidden.
 
 Themed icons retain `icon-name`. For symbolic theme icons, the desktop
-chooses the artwork and colors. If its theme cannot resolve the name, the
+chooses the artwork and colors. Themed SVGs with KDE’s `current-color-scheme`
+marker also use the desktop palette. If the desktop cannot resolve the name, the
 command may appear without an icon. Regular theme icons, embedded images
 and GResource icons can supply PNG data (`icon-data`) at 16 logical pixels
 scaled for the window.

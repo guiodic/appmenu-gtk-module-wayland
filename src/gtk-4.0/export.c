@@ -886,6 +886,7 @@ typedef struct {
     GWeakRef item;
     GIcon *source;
     int pixels;
+    gboolean themed;
 } IconRequest;
 
 static void free_icon_request(gpointer data)
@@ -894,6 +895,24 @@ static void free_icon_request(gpointer data)
     g_weak_ref_clear(&request->item);
     g_object_unref(request->source);
     g_free(request);
+}
+
+/* KDE replaces the current-color-scheme style when rendering themed SVGs.
+ * A late raster update would overwrite those colors in the desktop menu. */
+static GInputStream *theme_svg_stream(GInputStream *stream, GCancellable *cancel)
+{
+    g_autoptr(GByteArray) svg = g_byte_array_new();
+    guint8 chunk[8192];
+    for (;;) {
+        gssize n = g_input_stream_read(stream, chunk, sizeof chunk, cancel, NULL);
+        if (n < 0 || svg->len + n > MAX_ICON_BYTES) return NULL;
+        if (!n) break;
+        g_byte_array_append(svg, chunk, n);
+    }
+    if (!svg->len || g_strstr_len((const char *)svg->data, svg->len, "current-color-scheme"))
+        return NULL;
+    g_autoptr(GBytes) bytes = g_byte_array_free_to_bytes(g_steal_pointer(&svg));
+    return g_memory_input_stream_new_from_bytes(bytes);
 }
 
 static GBytes *load_png(IconRequest *request, GCancellable *cancel)
@@ -909,6 +928,15 @@ static GBytes *load_png(IconRequest *request, GCancellable *cancel)
     g_autoptr(GInputStream) stream = g_loadable_icon_load(
         G_LOADABLE_ICON(request->source), pixels, NULL, cancel, NULL);
     if (!stream) return NULL;
+    if (request->themed) {
+        g_autofree char *name = g_file_get_basename(g_file_icon_get_file(G_FILE_ICON(request->source)));
+        if (name && g_str_has_suffix(name, ".svg")) {
+            GInputStream *svg = theme_svg_stream(stream, cancel);
+            if (!svg) return NULL;
+            g_object_unref(stream);
+            stream = svg;
+        }
+    }
     g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream_at_scale(
         stream, pixels, pixels, TRUE, cancel, NULL);
     if (!image || g_cancellable_is_cancelled(cancel)) return NULL;
@@ -945,6 +973,7 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
     if (g_variant_get_size(serialized) > MAX_ICON_BYTES + 64) return;
     g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
     const int size = 16;
+    gboolean themed = G_IS_THEMED_ICON(icon);
 
     const char *const *names = G_IS_THEMED_ICON(icon)
         ? g_themed_icon_get_names(G_THEMED_ICON(icon)) : NULL;
@@ -995,6 +1024,7 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
     g_weak_ref_init(&request->item, item);
     request->source = g_steal_pointer(&icon);
     request->pixels = size * scale;
+    request->themed = themed;
     g_autoptr(GTask) task = g_task_new(NULL, layout->cancel, icon_ready, NULL);
     g_task_set_task_data(task, request, free_icon_request);
     g_task_set_priority(task, G_PRIORITY_LOW);
