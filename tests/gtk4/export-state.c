@@ -26,6 +26,7 @@ static GInputStream *test_icon_load(GLoadableIcon *icon, int size, char **type,
 #include "../../src/gtk-4.0/icons.c"
 #undef g_loadable_icon_load
 #include "../../src/gtk-4.0/export.c"
+#include "../../src/gtk-4.0/probe.c"
 #include "pixels.h"
 
 static void wait_for_idle(void)
@@ -77,6 +78,50 @@ static void check_text_actions(void)
     gtk_editable_set_editable(field, TRUE);
     gtk_text_set_visibility(GTK_TEXT(text), FALSE);
     g_assert_false(edit_enabled(text, "text.undo"));
+}
+
+/* Use the module's map hook and simulate only the KWin-dependent hide. */
+static void check_page_switch(void)
+{
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    guint signal = g_signal_lookup("map", GTK_TYPE_WIDGET);
+    gulong hook = g_signal_add_emission_hook(signal, 0, mapped, NULL, NULL);
+    GtkStack *stack = GTK_STACK(gtk_stack_new());
+    gtk_window_set_child(window, GTK_WIDGET(stack));
+    g_autoptr(GMenu) model = g_menu_new();
+    GtkWidget *pages[2], *bars[2];
+    for (int i = 0; i < 2; i++) {
+        pages[i] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        bars[i] = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+        gtk_box_append(GTK_BOX(pages[i]), bars[i]);
+        gtk_stack_add_child(stack, pages[i]);
+    }
+    gtk_window_present(window);
+    for (int i = 0; i < 2; i++) {
+        Export *e = g_object_get_data(G_OBJECT(window), KEY);
+        g_assert_nonnull(e);
+        g_assert_true(e->bar == bars[i]);
+        while (!e->root) g_main_context_iteration(NULL, TRUE);
+        e->hidden = TRUE;
+        gtk_widget_set_visible(bars[i], FALSE);
+        gtk_stack_set_visible_child(stack, pages[1-i]);
+        wait_for_idle();
+        g_assert_true(gtk_widget_get_visible(bars[i]));
+    }
+    Export *e = g_object_get_data(G_OBJECT(window), KEY);
+    g_assert_nonnull(e);
+    /* The application shows the bar, then hides it on entering fullscreen. */
+    g_assert_true(e->bar == bars[0]);
+    e->hidden = TRUE;
+    gtk_widget_set_visible(bars[0], FALSE);
+    gtk_widget_set_visible(bars[0], TRUE);
+    gtk_window_fullscreen(window);
+    gtk_widget_set_visible(bars[0], FALSE);
+    wait_for_idle();
+    g_assert_null(g_object_get_data(G_OBJECT(window), KEY));
+    g_assert_false(gtk_widget_get_visible(bars[0]));
+    gtk_window_destroy(window);
+    g_signal_remove_emission_hook(signal, hook);
 }
 
 static void check_unresolved_shortcut(void)
@@ -362,6 +407,7 @@ int main(void)
     check_registrar_limit();
     gtk_init();
     check_text_actions();
+    check_page_switch();
     check_unresolved_shortcut();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
