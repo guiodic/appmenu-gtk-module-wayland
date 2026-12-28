@@ -54,13 +54,17 @@ static GtkWidget *present(GtkApplication *app, GMenu *model, GtkWindow **window)
     GtkWidget *bar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
     gtk_window_set_child(*window, bar);
     gtk_window_present(*window);
-    g_assert_nonnull(g_object_get_data(G_OBJECT(*window), "appmenu4-export"));
     return bar;
 }
 
 int main(int argc, char **argv)
 {
+    g_set_prgname("appmenu4-lifecycle");
     gtk_init();
+    g_autoptr(GSettings) settings = g_settings_new("org.appmenu.gtk4-module.wayland");
+    gboolean blocked = argc > 1 && g_str_equal(argv[1], "--blacklist");
+    const char *names[] = {blocked ? g_get_prgname() : "other-program", NULL};
+    g_assert_true(g_settings_set_strv(settings, "blacklist", names));
     gboolean hiding = argc > 1 && g_str_equal(argv[1], "--hiding");
     if (hiding && !has_appmenu()) return 77;
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
@@ -79,7 +83,15 @@ int main(int argc, char **argv)
 
     GtkWindow *first, *second;
     GtkWidget *bar = present(app, model, &first);
-    present(app, model, &second);
+    if (blocked) {
+        g_assert_null(g_object_get_data(G_OBJECT(first), "appmenu4-export"));
+        g_assert_true(gtk_widget_get_visible(bar));
+        gtk_window_destroy(first);
+        return 0;
+    }
+    g_assert_nonnull(g_object_get_data(G_OBJECT(first), "appmenu4-export"));
+    GtkWidget *other = present(app, model, &second);
+    g_assert_nonnull(g_object_get_data(G_OBJECT(second), "appmenu4-export"));
     if (hiding) {
         /* Owning the name without the registrar interface must not hide a bar. */
         drain(1000); /* Beyond the original 750 ms retry window. */
@@ -94,6 +106,17 @@ int main(int argc, char **argv)
         g_assert_cmpuint(registration, !=, 0);
     }
     expect_visible(bar, !hiding);
+    if (hiding) {
+        expect_visible(other, FALSE);
+        gpointer original = g_object_get_data(G_OBJECT(first), "appmenu4-export");
+        g_assert_true(g_settings_set_boolean(settings, "always-show-inner-menu", TRUE));
+        expect_visible(bar, TRUE);
+        expect_visible(other, TRUE);
+        g_assert_true(g_object_get_data(G_OBJECT(first), "appmenu4-export") == original);
+        g_settings_reset(settings, "always-show-inner-menu");
+        expect_visible(bar, FALSE);
+        expect_visible(other, FALSE);
+    }
     g_menu_append(sub, "Another", "app.test");
     drain(100);
     /* A controller observer can keep the detached controller alive. */
@@ -199,6 +222,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < 20; i++) {
         GtkWindow *window;
         present(app, model, &window);
+        g_assert_nonnull(g_object_get_data(G_OBJECT(window), "appmenu4-export"));
         g_object_add_weak_pointer(G_OBJECT(window), (gpointer *)&window);
         g_menu_remove(sub, 1);
         g_menu_append(sub, "Replacement", "app.test");

@@ -41,7 +41,7 @@ packages for the modules you want to build.
 | GTK3 | `gtk+-3.0`, `dbusmenu-gtk3-0.4`, `x11` | Enabled |
 | GTK4 | `gtk4-wayland` | Enabled when detected |
 
-GTK3 also requires `glib-compile-schemas` on the build machine.
+Both modules require `glib-compile-schemas` on the build machine.
 
 ```sh
 cmake -S . -B build
@@ -68,10 +68,38 @@ these settings. Replace `executable` with your application’s command.
 | Command | Effect |
 | :--- | :--- |
 | `APPMENU4_HIDE=0 executable` | Keep the local menu bar and export the menu to Plasma |
+| `APPMENU4_HIDE=1 executable` | Allow automatic hiding even if the local bar is enabled in GSettings |
 | `APPMENU4_DISABLE=1 executable` | Disable menu export for this process |
 
 GTK4 may keep the local bar visible if some commands cannot be exported.
 A visible local bar alone does not mean export failed.
+
+#### Persistent GTK4 settings
+
+To keep the local menu visible in running GTK4 applications while still
+exporting it, use the following command. An explicit `APPMENU4_HIDE`
+setting takes precedence for that process.
+
+```sh
+gsettings set org.appmenu.gtk4-module.wayland always-show-inner-menu true
+```
+
+To exclude specific programs from GTK4 menu export, use the exact GLib
+program name (`g_get_prgname()`) and restart the application. This can differ
+from the executable name. The list is empty by default. Each
+`set` replaces the entire list. For example, to exclude HandBrake, run
+
+```sh
+gsettings get org.appmenu.gtk4-module.wayland blacklist
+gsettings set org.appmenu.gtk4-module.wayland blacklist "['fr.handbrake.ghb']"
+```
+
+Reset either preference independently of GTK3.
+
+```sh
+gsettings reset org.appmenu.gtk4-module.wayland blacklist
+gsettings reset org.appmenu.gtk4-module.wayland always-show-inner-menu
+```
 
 ### GTK3
 
@@ -133,7 +161,7 @@ the package contents independent of automatic detection.
 | GTK4 only | `-DBUILD_GTK3=OFF -DBUILD_GTK4=ON` |
 
 Stage the configured build with `DESTDIR="$pkgdir" cmake --install build`,
-where `pkgdir` is the absolute staging directory. For GTK3, use the
+where `pkgdir` is the absolute staging directory. For either module, use the
 distribution’s GLib schema trigger. GTK4 installs into the standard
 `gtk-4.0/<gtk_binary_version>/immodules` directory under the library directory.
 

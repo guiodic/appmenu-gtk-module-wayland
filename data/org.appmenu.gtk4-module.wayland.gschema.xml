@@ -1,0 +1,13 @@
+<schemalist>
+  <schema id="org.appmenu.gtk4-module.wayland" path="/org/appmenu/gtk4-module/wayland/">
+    <key name="blacklist" type="as">
+      <default>[]</default>
+      <summary>Programs excluded from GTK4 menu export</summary>
+      <description>Exact program names. Restart affected applications after changing this list.</description>
+    </key>
+    <key name="always-show-inner-menu" type="b">
+      <default>false</default>
+      <summary>Keep the local GTK4 menu bar visible while exporting</summary>
+    </key>
+  </schema>
+</schemalist>
