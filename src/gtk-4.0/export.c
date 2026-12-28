@@ -23,6 +23,9 @@ typedef struct {
     GCancellable *cancel;
     guint requests;
     gsize embedded_bytes;
+    gboolean has_symbolic;
+    GdkRGBA foreground;
+    guint color_timer;
 } IconLayout;
 
 typedef struct {
@@ -413,6 +416,7 @@ static void observe(Export *e, GObject *obj, const char *signal)
 /* A window can also be an observed action group. Keep its unmap handler. */
 static void disconnect_models(Export *e)
 {
+    g_clear_handle_id(&e->icons.color_timer, g_source_remove);
     if (e->icons.cancel) g_cancellable_cancel(e->icons.cancel);
     g_clear_object(&e->icons.cancel);
     for (guint i = 0; i < e->models->len; i++)
@@ -961,6 +965,27 @@ static void icon_ready(GObject *source, GAsyncResult *result, gpointer data)
     }
 }
 
+static GdkRGBA bar_foreground(GtkWidget *bar)
+{
+    GdkRGBA color;
+#if GTK_CHECK_VERSION(4, 10, 0)
+    gtk_widget_get_color(bar, &color);
+#else
+    gtk_style_context_get_color(gtk_widget_get_style_context(bar), &color);
+#endif
+    return color;
+}
+
+/* GTK has no notify signal for computed CSS color. A hidden bar also
+ * receives no frame ticks, so sample only layouts with symbolic icons. */
+static gboolean check_foreground(gpointer data)
+{
+    Export *e = data;
+    GdkRGBA color = bar_foreground(e->bar);
+    if (!gdk_rgba_equal(&color, &e->icons.foreground)) schedule(e);
+    return G_SOURCE_CONTINUE;
+}
+
 static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
                         int scale, IconLayout *layout)
 {
@@ -1009,11 +1034,11 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
     request->pixels = size * scale;
     request->symbolic = symbolic;
     if (symbolic) {
-#if GTK_CHECK_VERSION(4, 10, 0)
-        gtk_widget_get_color(bar, &request->foreground);
-#else
-        gtk_style_context_get_color(gtk_widget_get_style_context(bar), &request->foreground);
-#endif
+        if (!layout->has_symbolic) {
+            layout->foreground = bar_foreground(bar);
+            layout->has_symbolic = TRUE;
+        }
+        request->foreground = layout->foreground;
     }
     g_autoptr(GTask) task = g_task_new(NULL, layout->cancel, icon_ready, NULL);
     g_task_set_task_data(task, request, free_icon_request);
@@ -1168,6 +1193,8 @@ static gboolean rebuild(gpointer data)
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
     observe(e, G_OBJECT(gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))), "changed");
     if (model) append_model(e, root, model, 0, NULL, 0, &(SectionState){0});
+    if (e->icons.has_symbolic)
+        e->icons.color_timer = g_timeout_add_seconds(1, check_foreground, e);
     g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
     /* Start observing after construction to avoid scheduling our own rebuild. */
     if (e->probe_rows) {

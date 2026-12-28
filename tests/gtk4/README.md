@@ -95,7 +95,9 @@ Each layout queues at most 128 icon loads across all submenus. Embedded
 images are limited to 1 MiB each and 8 MiB in total. Over-budget entries
 keep their commands and any theme names.
 PNG loading runs asynchronously. Replacing the layout or closing the window
-cancels outstanding requests. Theme and scale changes refresh the exported images. File icons supplied by menus are read
+cancels outstanding requests. Theme and scale changes refresh the exported images.
+Layouts with symbolic icons also check the bar’s CSS foreground once per second
+and refresh when its color changes. File icons supplied by menus are read
 from GResources only. Unreadable images are omitted.
 
 The exporter evaluates hidden-when for win. and app. actions and the standard
