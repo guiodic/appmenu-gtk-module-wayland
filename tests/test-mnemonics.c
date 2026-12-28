@@ -721,6 +721,52 @@ static gboolean heartbeat(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+static GtkWidget *append_icon_item(GtkWidget *shell)
+{
+    GtkWidget *entry = gtk_menu_item_new();
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_container_add(GTK_CONTAINER(entry), row);
+    gtk_container_add(GTK_CONTAINER(row), gtk_image_new_from_icon_name("document-open", GTK_ICON_SIZE_MENU));
+    gtk_container_add(GTK_CONTAINER(row), gtk_label_new("Open"));
+    gtk_menu_shell_append(GTK_MENU_SHELL(shell), entry);
+    gtk_widget_show_all(entry);
+    return entry;
+}
+
+static void test_dynamic_icons(void)
+{
+    ensure_test_hooks();
+    GtkWidget *owner = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(owner), box);
+    GtkWidget *menubar = append_bar(box);
+    gtk_widget_show_all(owner);
+    assert_export(owner, menubar);
+    drain();
+
+    GtkWidget *top = append_icon_item(menubar);
+    GtkWidget *submenu = gtk_menu_new();
+    gtk_menu_item_set_submenu(GTK_MENU_ITEM(top), submenu);
+    drain();
+    DbusmenuMenuitem *item = dbusmenu_gtk_parse_get_cached_item(top);
+    g_assert_nonnull(item);
+    g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, "document-open");
+
+    /* Populate the submenu after its parent has already been exported. */
+    GtkWidget *entries[16];
+    for (guint i = 0; i < G_N_ELEMENTS(entries); i++)
+        entries[i] = append_icon_item(submenu);
+    gtk_widget_destroy(append_icon_item(submenu));
+    drain();
+    for (guint i = 0; i < G_N_ELEMENTS(entries); i++) {
+        item = dbusmenu_gtk_parse_get_cached_item(entries[i]);
+        g_assert_nonnull(item);
+        g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, "document-open");
+    }
+    gtk_widget_destroy(owner);
+    drain();
+}
+
 static void test_menu_icons(void)
 {
     GtkWidget *entry = g_object_ref_sink(gtk_menu_item_new());
@@ -1109,6 +1155,7 @@ int main(int argc, char **argv)
     g_test_add_func("/appmenu/bar-reuse", test_bar_reuse);
     g_test_add_func("/appmenu/parse-failure", test_parse_failure);
     g_test_add_func("/appmenu/initial-bus-failure", test_initial_bus_failure);
+    g_test_add_func("/appmenu/dynamic-icons", test_dynamic_icons);
     g_test_add_func("/appmenu/menu-icons", test_menu_icons);
     g_test_add_func("/appmenu/menu-publication", test_menu_publication);
     g_test_add_func("/appmenu/shared-bus-lookup", test_shared_bus_lookup);
