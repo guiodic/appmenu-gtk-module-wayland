@@ -52,19 +52,6 @@ static void count_activation(GSimpleAction *action, GVariant *parameter, guint *
     (*count)++;
 }
 
-static void check_registrar_limit(void)
-{
-    const char *xml = "<node><interface name='" REGISTRAR "'>"
-                      "<method name='GetMenuForWindow'/></interface></node>";
-    g_autoptr(GString) padded = g_string_new(xml);
-    while (padded->len < MAX_REGISTRAR_XML) g_string_append_c(padded, ' ');
-    g_autoptr(GVariant) limit = g_variant_ref_sink(g_variant_new("(s)", padded->str));
-    g_assert_true(registrar_has_api(limit));
-    g_string_append_c(padded, ' ');
-    g_autoptr(GVariant) over = g_variant_ref_sink(g_variant_new("(s)", padded->str));
-    g_assert_false(registrar_has_api(over));
-}
-
 static void check_text_actions(void)
 {
     g_autoptr(GtkWidget) text = g_object_ref_sink(gtk_text_new());
@@ -416,7 +403,6 @@ static void check_icons(GtkWidget *bar, int scale)
 
 int main(void)
 {
-    check_registrar_limit();
     gtk_init();
     check_text_actions();
     check_page_switch();
@@ -475,25 +461,6 @@ int main(void)
     if (scale != 1) check_icons(e->bar, 1);
     if (scale != 2) check_icons(e->bar, 2);
     g_assert_true(e->complete);
-
-    /* Publish the interface after the initial retries, keeping the same owner.
-     * CTest bounds both waits if a regression stops scheduling probes. */
-    guint owner = g_bus_own_name_on_connection(e->bus, REGISTRAR,
-        G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, NULL, NULL, NULL, NULL);
-    while (!e->registrar || e->registrar->attempts < 5) g_main_context_iteration(NULL, TRUE);
-    g_assert_false(e->registrar->ready);
-    g_assert_true(e->registrar == exports[1]->registrar);
-    g_autoptr(GDBusNodeInfo) api = g_dbus_node_info_new_for_xml(
-        "<node><interface name='" REGISTRAR "'><method name='GetMenuForWindow'/>"
-        "</interface></node>", NULL);
-    guint registration = g_dbus_connection_register_object(e->bus,
-        "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
-    g_assert_cmpuint(registration, !=, 0);
-    while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
-    g_assert_cmpuint(e->registrar->timer, ==, 0);
-    g_dbus_connection_unregister_object(e->bus, registration);
-    g_bus_unown_name(owner);
-    while (e->registrar->ready) g_main_context_iteration(NULL, TRUE);
 
     GList *headings = dbusmenu_menuitem_get_children(e->root);
     DbusmenuMenuitem *selected = NULL;

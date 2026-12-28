@@ -3,7 +3,7 @@ LDLIBS += $(shell pkg-config --libs gtk4 dbusmenu-glib-0.4 wayland-client)
 all: build/immodules/libappmenu4.so build/demo
 
 module_dir := ../../src/gtk-4.0
-build/immodules/libappmenu4.so: $(addprefix $(module_dir)/,probe.c export.c icons.c icons.h export.h) ../../wayland/generated/appmenu.c
+build/immodules/libappmenu4.so: $(addprefix $(module_dir)/,probe.c registrar.c registrar.h export.c icons.c icons.h export.h) ../../wayland/generated/appmenu.c
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -shared -fPIC -I../../wayland/generated $(filter %.c,$^) -o $@ $(LDLIBS)
 

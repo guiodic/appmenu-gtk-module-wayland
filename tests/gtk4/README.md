@@ -133,8 +133,10 @@ bar is restored.
 
 Run `ctest -V -R 'gtk4-(lifecycle|hiding)'` from the CMake build directory with a
 graphical display. CTest creates a private bus for the test registrar.
-Run both lifecycle and export-state through CTest on isolated buses.
-The export-state test covers delayed registrar availability, shared lazy
+Run the registrar, lifecycle and export-state tests through CTest on isolated buses.
+The GIO-only gtk4-registrar test covers delayed registration, shared subscriptions
+and loss of the bus name. It runs without a graphical display.
+The export-state test covers shared lazy
 menus, empty command trees and duplicate mnemonics without requiring KWin.
 The test shares a menu between two windows, changes the model, remaps one
 window and closes twenty more windows with updates pending. The separate
