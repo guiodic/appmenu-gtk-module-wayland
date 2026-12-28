@@ -66,6 +66,8 @@ static void icon_item(GMenu *menu, const char *label, const char *name,
 
 static void populate(GSimpleAction *action, GVariant *state, GMenu *menu)
 {
+    g_autoptr(GVariant) current = g_action_get_state(G_ACTION(action));
+    if (g_variant_equal(current, state)) return;
     g_simple_action_set_state(action, state);
     if (g_variant_get_boolean(state)) {
         g_assert_cmpint(g_menu_model_get_n_items(G_MENU_MODEL(menu)), ==, 0);

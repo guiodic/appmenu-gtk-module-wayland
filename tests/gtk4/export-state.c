@@ -434,6 +434,8 @@ static void check_icons(GtkWidget *bar, int scale)
 
 int main(void)
 {
+    /* Focus tests need no asynchronous Wayland input method. */
+    g_setenv("GTK_IM_MODULE", "simple", TRUE);
     gtk_init();
     check_text_actions();
     check_edit_focus();
