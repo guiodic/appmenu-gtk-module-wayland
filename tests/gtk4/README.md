@@ -92,14 +92,18 @@ The export-state test checks transparency and dimensions at 1×, 2× and the
 current display scale. A temporary theme verifies that regular icons supply
 both a name and a PNG. Symbolic requests and symbolic fallback artwork
 export only the requested name so a late PNG cannot override the desktop
-theme’s colors.
+theme’s colors. The test also covers directional variants and themed SVGs
+using KDE’s `current-color-scheme` style. The loader skips themed SVGs
+larger than 1 MiB and retains their name.
+
 Each layout queues at most 128 icon loads across all submenus. Embedded
 images are limited to 1 MiB each and 8 MiB in total. Over-budget entries
 keep their commands and any theme names.
 PNG loading runs asynchronously. Replacing the layout or closing the window
 cancels outstanding requests. Theme and scale changes refresh the exported images.
-File icons supplied by menus are read
-from GResources only. Unreadable images are omitted.
+For file icons, the test uses `glib-compile-resources` from the GLib
+development tools on PATH. It verifies that a PNG embedded in a GResource
+is exported while the same PNG referenced by local path is ignored.
 
 The exporter evaluates hidden-when for win. and app. actions and the standard
 editing commands. action-missing still shows a disabled action, while

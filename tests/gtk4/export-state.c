@@ -82,19 +82,20 @@ static void check_text_history(void)
     g_assert_cmpuint(gtk_text_get_text_length(GTK_TEXT(edited)), ==, 1);
 }
 
-/* Wait until all tasks have released this layout's cancellation token. */
+static void icons_drained(gpointer data, GObject *object)
+{
+    gint *done = data;
+    g_atomic_int_set(done, TRUE);
+    g_main_context_wakeup(NULL);
+}
+
+/* Tasks retain the layout token through delivery on the main context. */
 static void drain_icons(GCancellable *cancel)
 {
-    GWeakRef ref;
-    g_weak_ref_init(&ref, cancel);
+    gint done = FALSE;
+    g_object_weak_ref(G_OBJECT(cancel), icons_drained, &done);
     g_object_unref(cancel);
-    for (;;) {
-        wait_for_idle();
-        g_autoptr(GObject) token = g_weak_ref_get(&ref);
-        if (!token) break;
-        g_usleep(1000);
-    }
-    g_weak_ref_clear(&ref);
+    while (!g_atomic_int_get(&done)) g_main_context_iteration(NULL, TRUE);
 }
 
 static void check_icon_limits(GtkWidget *bar)
@@ -114,14 +115,22 @@ static void check_icon_limits(GtkWidget *bar)
         export_icon(bar, item, serialized, 1, &layout);
     g_assert_cmpuint(layout.embedded_bytes, ==, MAX_LAYOUT_ICON_BYTES);
     g_assert_cmpuint(layout.requests, ==, MAX_LAYOUT_ICON_BYTES / MAX_ICON_BYTES);
-    layout.embedded_bytes = 0;
-    layout.requests = MAX_ICON_REQUESTS - 1;
-    export_icon(bar, item, serialized, 1, &layout);
-    export_icon(bar, item, serialized, 1, &layout);
-    g_assert_cmpuint(layout.requests, ==, MAX_ICON_REQUESTS);
-    g_assert_cmpuint(layout.embedded_bytes, ==, MAX_ICON_BYTES);
     g_cancellable_cancel(layout.cancel);
     drain_icons(layout.cancel);
+
+    layout = (IconLayout){ .cancel = g_cancellable_new() };
+    g_autoptr(GdkPixbuf) pixel = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 1, 1);
+    gdk_pixbuf_fill(pixel, 0x123456ff);
+    g_autoptr(GVariant) small = g_icon_serialize(G_ICON(pixel));
+    for (guint i = 0; i < MAX_ICON_REQUESTS; i++)
+        export_icon(bar, item, small, 1, &layout);
+    g_assert_cmpuint(layout.requests, ==, MAX_ICON_REQUESTS);
+    DbusmenuMenuitem *extra = dbusmenu_menuitem_new();
+    export_icon(bar, extra, small, 1, &layout);
+    drain_icons(layout.cancel);
+    g_assert_nonnull(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+    g_assert_null(dbusmenu_menuitem_property_get_variant(extra, "icon-data"));
+    g_object_unref(extra);
     g_object_unref(item);
 }
 
@@ -135,6 +144,46 @@ static GdkPixbuf *decode_icon(DbusmenuMenuitem *item)
     GdkPixbuf *result = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
     g_assert_nonnull(result);
     return result;
+}
+
+static void check_resource_icon(GtkWidget *bar, const char *dir)
+{
+    g_autofree char *xml = g_build_filename(dir, "test.xml", NULL);
+    g_autofree char *bundle = g_build_filename(dir, "test.gresource", NULL);
+    g_assert_true(g_file_set_contents(xml,
+        "<gresources><gresource prefix='/appmenu-test'>"
+        "<file>appmenu-test.png</file></gresource></gresources>", -1, NULL));
+    char *args[] = { "glib-compile-resources", "test.xml", NULL };
+    int status;
+    g_assert_true(g_spawn_sync(dir, args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                               NULL, NULL, &status, NULL));
+    g_assert_cmpint(status, ==, 0);
+    g_autoptr(GResource) resource = g_resource_load(bundle, NULL);
+    g_assert_nonnull(resource);
+    g_resources_register(resource);
+    for (int local = 0; local < 2; local++) {
+        g_autoptr(GFile) file = local
+            ? g_file_new_build_filename(dir, "appmenu-test.png", NULL)
+            : g_file_new_for_uri("resource:///appmenu-test/appmenu-test.png");
+        g_autoptr(GIcon) icon = g_file_icon_new(file);
+        g_autoptr(GVariant) serialized = g_icon_serialize(icon);
+        DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+        IconLayout layout = { .cancel = g_cancellable_new() };
+        export_icon(bar, item, serialized, 1, &layout);
+        drain_icons(layout.cancel);
+        if (local) {
+            g_assert_cmpuint(layout.requests, ==, 0);
+            g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+        } else {
+            g_autoptr(GdkPixbuf) result = decode_icon(item);
+            const guint8 blue[] = {0x35, 0x84, 0xe4};
+            assert_pixel_channels(result, 0, blue, sizeof blue);
+        }
+        g_object_unref(item);
+    }
+    g_resources_unregister(resource);
+    g_assert_cmpint(g_remove(bundle), ==, 0);
+    g_assert_cmpint(g_remove(xml), ==, 0);
 }
 
 static void check_theme_icons(GtkWidget *bar)
@@ -156,6 +205,7 @@ static void check_theme_icons(GtkWidget *bar)
     gdk_pixbuf_fill(mask, 0x3584e4ff);
     g_assert_true(gdk_pixbuf_save(mask, regular, "png", NULL, NULL));
 
+    check_resource_icon(bar, actions);
     g_autofree char *ltr = g_build_filename(actions, "arrow-ltr.png", NULL);
     g_autofree char *rtl = g_build_filename(actions, "arrow-rtl.png", NULL);
     g_assert_true(gdk_pixbuf_save(mask, ltr, "png", NULL, NULL));
@@ -245,26 +295,11 @@ static void check_theme_icons(GtkWidget *bar)
 
 static void check_icons(GtkWidget *bar, int scale)
 {
-    g_autoptr(GFileIOStream) output = NULL;
-    g_autoptr(GFile) file = g_file_new_tmp("appmenu-icon-XXXXXX", &output, NULL);
-    g_assert_nonnull(file);
     g_autoptr(GdkPixbuf) source = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 64, 32);
     gdk_pixbuf_fill(source, 0x12345680);
-    g_assert_true(gdk_pixbuf_save_to_stream(source,
-        g_io_stream_get_output_stream(G_IO_STREAM(output)), "png", NULL, NULL, NULL));
-    g_assert_true(g_io_stream_close(G_IO_STREAM(output), NULL, NULL));
-
-    g_autoptr(GIcon) icon = g_file_icon_new(file);
-    g_autoptr(GVariant) serialized = g_icon_serialize(icon);
+    g_autoptr(GVariant) embedded = g_icon_serialize(G_ICON(source));
     DbusmenuMenuitem *item = dbusmenu_menuitem_new();
     IconLayout layout = { .cancel = g_cancellable_new() };
-    export_icon(bar, item, serialized, scale, &layout);
-    drain_icons(g_steal_pointer(&layout.cancel));
-    g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
-    g_assert_true(g_file_delete(file, NULL, NULL));
-
-    g_autoptr(GVariant) embedded = g_icon_serialize(G_ICON(source));
-    layout = (IconLayout){ .cancel = g_cancellable_new() };
     LoadGate gate = { g_async_queue_new(), g_async_queue_new() };
     g_object_set_data(G_OBJECT(layout.cancel), "load-gate", &gate);
     export_icon(bar, item, embedded, scale, &layout);
