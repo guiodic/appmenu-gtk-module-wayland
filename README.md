@@ -1,4 +1,9 @@
-PoC: GTK global menu on Plasma Wayland
+# GTK global menu on Plasma Wayland
+
+GTK3 is enabled by default. For GTK4 applications with a `GtkPopoverMenuBar`,
+see [GTK4 support](#gtk4-support-cmake) and [Plasma startup](#optional-plasma-startup-for-gtk4).
+
+## GTK3
 
 ### dependencies
 
@@ -188,9 +193,9 @@ backend to check blacklist/whitelist precedence, live inner-menu changes and
 X11 startup with Wayland disabled. Native Wayland startup should additionally
 be checked in a Wayland session with `run-on-wayland` both enabled and disabled.
 
-### Experimental GTK4 support (CMake)
+## GTK4 support (CMake)
 
-GTK3 stays enabled by default. To build just the GTK4 module and demo,
+To build just the GTK4 module and demo,
 install the dependencies in [the GTK4 notes](tests/gtk4/README.md) and run
 the following from the repository root in a Wayland session.
 
@@ -202,7 +207,6 @@ GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
     ./build4/gtk4/appmenu4-demo
 ```
 
-The demo menu was reported visible in Material Decoration on Plasma Wayland.
 One mapped GtkPopoverMenuBar is exported per window. If it is removed,
 the first remaining mapped bar in widget order takes over. This also applies
 when a hidden bar’s container is unmapped, for example on a GtkStack page

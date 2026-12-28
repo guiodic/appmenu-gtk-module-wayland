@@ -1,4 +1,4 @@
-# Experimental GTK4 global menu for Plasma Wayland
+# GTK4 global menu for Plasma Wayland
 
 Build in this directory with make, pkg-config, a C compiler and development
 files for gtk4 (Wayland enabled), wayland-client and dbusmenu-glib-0.4.
