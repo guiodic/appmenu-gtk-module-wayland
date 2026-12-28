@@ -32,12 +32,7 @@ struct _WindowData
 {
 	uint window_id;
 	GSList *menus;
-	GSList *dbusmenu_servers;
-	DbusmenuServer *published_server; /* Borrowed from dbusmenu_servers. */
-	guint appmenu_retry_id;
-	guint appmenu_retry_delay;
-	GCancellable *appmenu_request;
-	gchar *appmenu_bus_name;
+	DbusmenuServer *published_server; /* Borrowed from the advertised menu shell. */
 	gboolean x11_menu_paths_hidden;
 	char *x11_native_menubar_path;
 	char *x11_native_appmenu_path;
