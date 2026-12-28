@@ -14,6 +14,8 @@ static GInputStream *test_icon_load(GLoadableIcon *icon, int size, char **type,
 {
     GInputStream *stream = g_loadable_icon_load(icon, size, type, cancel, error);
     LoadGate *gate = g_object_get_data(G_OBJECT(cancel), "load-gate");
+    gint *count = g_object_get_data(G_OBJECT(cancel), "load-count");
+    if (count) g_atomic_int_inc(count);
     if (gate) {
         g_assert_nonnull(stream);
         g_async_queue_push(gate->started, gate);
@@ -159,8 +161,10 @@ static void icons_drained(gpointer data, GObject *object)
 }
 
 /* Tasks retain the layout token through delivery on the main context. */
-static void drain_icons(GCancellable *cancel)
+static void drain_icons(IconLayout *layout)
 {
+    g_clear_pointer(&layout->pending, g_hash_table_unref);
+    GCancellable *cancel = g_steal_pointer(&layout->cancel);
     gint done = FALSE;
     g_object_weak_ref(G_OBJECT(cancel), icons_drained, &done);
     g_object_unref(cancel);
@@ -185,7 +189,7 @@ static void check_icon_limits(GtkWidget *bar)
     g_assert_cmpuint(layout.embedded_bytes, ==, MAX_LAYOUT_ICON_BYTES);
     g_assert_cmpuint(layout.requests, ==, MAX_LAYOUT_ICON_BYTES / MAX_ICON_BYTES);
     g_cancellable_cancel(layout.cancel);
-    drain_icons(layout.cancel);
+    drain_icons(&layout);
 
     layout = (IconLayout){ .cancel = g_cancellable_new() };
     g_autoptr(GdkPixbuf) pixel = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 1, 1);
@@ -196,7 +200,7 @@ static void check_icon_limits(GtkWidget *bar)
     g_assert_cmpuint(layout.requests, ==, MAX_ICON_REQUESTS);
     DbusmenuMenuitem *extra = dbusmenu_menuitem_new();
     export_icon(bar, extra, small, 1, &layout);
-    drain_icons(layout.cancel);
+    drain_icons(&layout);
     g_assert_nonnull(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
     g_assert_null(dbusmenu_menuitem_property_get_variant(extra, "icon-data"));
     g_object_unref(extra);
@@ -239,7 +243,7 @@ static void check_resource_icon(GtkWidget *bar, const char *dir)
         DbusmenuMenuitem *item = dbusmenu_menuitem_new();
         IconLayout layout = { .cancel = g_cancellable_new() };
         export_icon(bar, item, serialized, 1, &layout);
-        drain_icons(layout.cancel);
+        drain_icons(&layout);
         if (local) {
             g_assert_cmpuint(layout.requests, ==, 0);
             g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
@@ -311,7 +315,7 @@ static void check_theme_icons(GtkWidget *bar)
         DbusmenuMenuitem *item = dbusmenu_menuitem_new();
         IconLayout layout = { .cancel = g_cancellable_new(), .theme = theme };
         export_icon(bar, item, serialized, scale, &layout);
-        drain_icons(layout.cancel);
+        drain_icons(&layout);
         g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, cases[i].name);
         g_assert_true(dbusmenu_menuitem_property_get_bool(item, "icon-visible"));
         if (!cases[i].expect_png) {
@@ -334,7 +338,7 @@ static void check_theme_icons(GtkWidget *bar)
         DbusmenuMenuitem *item = dbusmenu_menuitem_new();
         IconLayout layout = { .cancel = g_cancellable_new(), .theme = theme };
         export_icon(widget, item, serialized, scale, &layout);
-        drain_icons(layout.cancel);
+        drain_icons(&layout);
         g_autoptr(GdkPixbuf) result = decode_icon(item);
         assert_pixel_channels(result, 0, colors[i], sizeof colors[i]);
         g_object_unref(item);
@@ -345,7 +349,7 @@ static void check_theme_icons(GtkWidget *bar)
         DbusmenuMenuitem *item = dbusmenu_menuitem_new();
         IconLayout layout = { .cancel = g_cancellable_new(), .theme = theme };
         export_icon(bar, item, value, scale, &layout);
-        drain_icons(layout.cancel);
+        drain_icons(&layout);
         g_assert_cmpuint(layout.requests, ==, 1);
         g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, "palette");
         g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
@@ -375,12 +379,14 @@ static void check_icons(GtkWidget *bar, int scale)
     g_assert_true(g_async_queue_timeout_pop(gate.started, 5 * G_USEC_PER_SEC) == &gate);
     g_cancellable_cancel(layout.cancel);
     g_async_queue_push(gate.resume, &gate);
-    drain_icons(g_steal_pointer(&layout.cancel));
+    drain_icons(&layout);
     g_async_queue_unref(gate.started);
     g_async_queue_unref(gate.resume);
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
 
     layout = (IconLayout){ .cancel = g_cancellable_new() };
+    gint loads = 0;
+    g_object_set_data(G_OBJECT(layout.cancel), "load-count", &loads);
     DbusmenuMenuitem *removed = dbusmenu_menuitem_new();
     GWeakRef weak;
     g_weak_ref_init(&weak, removed);
@@ -389,8 +395,14 @@ static void check_icons(GtkWidget *bar, int scale)
     /* A strong task reference would keep the row alive until dispatch. */
     g_assert_null(g_weak_ref_get(&weak));
     export_icon(bar, item, embedded, scale, &layout);
+    DbusmenuMenuitem *copy = dbusmenu_menuitem_new();
+    export_icon(bar, copy, embedded, scale, &layout);
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
-    drain_icons(g_steal_pointer(&layout.cancel));
+    drain_icons(&layout);
+    g_assert_cmpint(g_atomic_int_get(&loads), ==, 1);
+    g_assert_true(g_variant_equal(dbusmenu_menuitem_property_get_variant(item, "icon-data"),
+                                  dbusmenu_menuitem_property_get_variant(copy, "icon-data")));
+    g_object_unref(copy);
     g_assert_null(g_weak_ref_get(&weak));
     g_weak_ref_clear(&weak);
     g_autoptr(GdkPixbuf) result = decode_icon(item);
@@ -443,6 +455,19 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
+    /* Unrelated actions must preserve the exported tree and item IDs. */
+    DbusmenuMenuitem *original = g_object_ref(e->root);
+    g_autoptr(GSimpleAction) other = g_simple_action_new("other", NULL);
+    GActionMap *maps[] = {G_ACTION_MAP(app), G_ACTION_MAP(e->window)};
+    for (guint i = 0; i < G_N_ELEMENTS(maps); i++) {
+        g_action_map_add_action(maps[i], G_ACTION(other));
+        wait_for_idle();
+        g_assert_true(e->root == original);
+        g_action_map_remove_action(maps[i], "other");
+        wait_for_idle();
+        g_assert_true(e->root == original);
+    }
+    g_object_unref(original);
     check_theme_icons(e->bar);
     check_icon_limits(e->bar);
     int scale = gtk_widget_get_scale_factor(e->bar);
@@ -507,6 +532,18 @@ int main(void)
     g_menu_remove_all(model);
     g_menu_append_item(model, item);
     wait_for_idle();
+    g_action_map_remove_action(G_ACTION_MAP(app), "test");
+    wait_for_idle();
+    g_assert_false(e->complete);
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(test));
+    wait_for_idle();
+    g_assert_true(e->complete);
+    g_action_map_remove_action(G_ACTION_MAP(app), "lazy");
+    wait_for_idle();
+    g_assert_false(e->complete);
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(lazy));
+    wait_for_idle();
+    g_assert_true(e->complete);
     for (int open = 0; open < 2; open++) {
         GList *before = dbusmenu_menuitem_get_children(e->root);
         int survivor = dbusmenu_menuitem_get_id(before->data);
