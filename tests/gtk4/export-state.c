@@ -136,20 +136,8 @@ static GdkPixbuf *decode_icon(DbusmenuMenuitem *item)
     return result;
 }
 
-static GdkPixbuf *symbolic_png(Export *e)
+static void check_theme_icons(GtkWidget *bar)
 {
-    for (;;) {
-        DbusmenuMenuitem *heading = dbusmenu_menuitem_get_children(e->root)->data;
-        DbusmenuMenuitem *item = dbusmenu_menuitem_get_children(heading)->data;
-        if (dbusmenu_menuitem_property_get_variant(item, "icon-data"))
-            return decode_icon(item);
-        g_main_context_iteration(NULL, TRUE);
-    }
-}
-
-static void check_symbolic_icon(Export *e, GMenu *menu)
-{
-    GtkWidget *bar = e->bar;
     g_autofree char *dir = g_dir_make_tmp("appmenu-theme-XXXXXX", NULL);
     g_assert_nonnull(dir);
     g_autofree char *theme_dir = g_build_filename(dir, "hicolor", NULL);
@@ -163,54 +151,48 @@ static void check_symbolic_icon(Export *e, GMenu *menu)
     gdk_pixbuf_fill(mask, 0x00000080);
     g_assert_true(gdk_pixbuf_save(mask, path, "png", NULL, NULL));
 
-    GdkDisplay *display = gtk_widget_get_display(bar);
-    GtkIconTheme *theme = gtk_icon_theme_get_for_display(display);
-    g_auto(GStrv) paths = gtk_icon_theme_get_search_path(theme);
+    g_autofree char *regular = g_build_filename(actions, "appmenu-test.png", NULL);
+    gdk_pixbuf_fill(mask, 0x3584e4ff);
+    g_assert_true(gdk_pixbuf_save(mask, regular, "png", NULL, NULL));
+
+    g_autoptr(GtkIconTheme) theme = gtk_icon_theme_new();
+    gtk_icon_theme_set_theme_name(theme, "hicolor");
     gtk_icon_theme_set_search_path(theme, (const char *[]){dir, NULL});
-    g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
-    const char *style = "menubar { color: #ff8000; transition: none; }"
-                        "menubar.extra { padding: 2px; }"
-                        "menubar.tinted { color: #0080ff; }";
-#if GTK_CHECK_VERSION(4, 12, 0)
-    gtk_css_provider_load_from_string(css, style);
-#else
-    gtk_css_provider_load_from_data(css, style, -1);
-#endif
-    gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(css),
-                                               GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
-    g_autoptr(GIcon) icon = g_themed_icon_new("appmenu-test-symbolic");
-    g_autoptr(GMenuItem) entry = g_menu_item_new("Symbolic", "app.test");
-    g_menu_item_set_icon(entry, icon);
-    g_menu_prepend_item(menu, entry);
-    wait_for_idle();
+    g_assert_true(gtk_icon_theme_has_icon(theme, "appmenu-test-symbolic"));
     int scale = gtk_widget_get_scale_factor(bar);
-    g_autoptr(GdkPixbuf) result = symbolic_png(e);
-    g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
-    const guint8 tinted[] = {255, 128, 0, 128};
-    g_assert_true(gdk_pixbuf_get_has_alpha(result));
-    assert_pixel_channels(result, 0, tinted, sizeof tinted);
-
-    guint timer = e->icons.color_timer;
-    g_assert_cmpuint(timer, !=, 0);
-    gtk_widget_add_css_class(bar, "extra");
-    g_source_set_ready_time(g_main_context_find_source_by_id(NULL, timer), 0);
-    wait_for_idle();
-    g_assert_cmpuint(e->icons.color_timer, ==, timer);
-
-    gtk_widget_add_css_class(bar, "tinted");
-    g_source_set_ready_time(g_main_context_find_source_by_id(NULL, timer), 0);
-    wait_for_idle();
-    g_assert_cmpuint(e->icons.color_timer, !=, timer);
-    g_autoptr(GdkPixbuf) updated = symbolic_png(e);
-    const guint8 blue[] = {0, 128, 255, 128};
-    assert_pixel_channels(updated, 0, blue, sizeof blue);
-    gtk_widget_remove_css_class(bar, "extra");
-    gtk_widget_remove_css_class(bar, "tinted");
-    g_menu_remove(menu, 0);
-    wait_for_idle();
-    g_assert_cmpuint(e->icons.color_timer, ==, 0);
-    gtk_style_context_remove_provider_for_display(display, GTK_STYLE_PROVIDER(css));
-    gtk_icon_theme_set_search_path(theme, (const char *const *)paths);
+    const struct {
+        const char *name;
+        const char *fallback;
+        gboolean expect_png;
+    } cases[] = {
+        { "appmenu-test", NULL, TRUE },
+        { "appmenu-test-symbolic", NULL, FALSE },
+        { "appmenu-missing", "appmenu-test-symbolic", FALSE },
+        { "appmenu-missing-symbolic", "appmenu-test", FALSE },
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autoptr(GIcon) icon = g_themed_icon_new(cases[i].name);
+        if (cases[i].fallback)
+            g_themed_icon_append_name(G_THEMED_ICON(icon), cases[i].fallback);
+        g_autoptr(GVariant) serialized = g_icon_serialize(icon);
+        DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+        IconLayout layout = { .cancel = g_cancellable_new(), .theme = theme };
+        export_icon(bar, item, serialized, scale, &layout);
+        drain_icons(layout.cancel);
+        g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, cases[i].name);
+        g_assert_true(dbusmenu_menuitem_property_get_bool(item, "icon-visible"));
+        if (!cases[i].expect_png) {
+            g_assert_cmpuint(layout.requests, ==, 0);
+            g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+        } else {
+            g_autoptr(GdkPixbuf) result = decode_icon(item);
+            g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
+            const guint8 blue[] = {0x35, 0x84, 0xe4};
+            assert_pixel_channels(result, 0, blue, sizeof blue);
+        }
+        g_object_unref(item);
+    }
+    g_assert_cmpint(g_remove(regular), ==, 0);
     g_assert_cmpint(g_remove(path), ==, 0);
     g_assert_cmpint(g_remove(index_path), ==, 0);
     g_assert_cmpint(g_rmdir(actions), ==, 0);
@@ -313,7 +295,7 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
-    check_symbolic_icon(e, empty);
+    check_theme_icons(e->bar);
     check_icon_limits(e->bar);
     int scale = gtk_widget_get_scale_factor(e->bar);
     check_icons(e->bar, scale);

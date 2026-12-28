@@ -207,11 +207,12 @@ One mapped GtkPopoverMenuBar is exported per window. If it is removed,
 the first remaining mapped bar in widget order takes over. Hamburger menus
 are ignored. Repeating an Alt mnemonic cycles through matching headings
 while the local bar is hidden.
-Menu entries export themed, embedded and GResource icons as PNG
-(`icon-data`) at 16 logical pixels scaled for the window. Themed icons
-also retain `icon-name` even if the application cannot load the image.
-Symbolic icons use the bar’s foreground color and preserve the original alpha
-mask. Multicolor symbolic accents are rendered in that same foreground color.
+
+Themed icons retain `icon-name`. For symbolic theme icons, the desktop
+chooses the artwork and colors. If its theme cannot resolve the name, the
+command may appear without an icon. Regular theme icons, embedded images
+and GResource icons can supply PNG data (`icon-data`) at 16 logical pixels
+scaled for the window.
 File paths supplied by menu models are ignored because models can be imported.
 
 Boolean `win.` and `app.` actions can populate lazy submenus through

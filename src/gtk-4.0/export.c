@@ -21,11 +21,9 @@ typedef struct {
 
 typedef struct {
     GCancellable *cancel;
+    GtkIconTheme *theme; /* Borrowed during layout construction. */
     guint requests;
     gsize embedded_bytes;
-    gboolean has_symbolic;
-    GdkRGBA foreground;
-    guint color_timer;
 } IconLayout;
 
 typedef struct {
@@ -416,7 +414,6 @@ static void observe(Export *e, GObject *obj, const char *signal)
 /* A window can also be an observed action group. Keep its unmap handler. */
 static void disconnect_models(Export *e)
 {
-    g_clear_handle_id(&e->icons.color_timer, g_source_remove);
     if (e->icons.cancel) g_cancellable_cancel(e->icons.cancel);
     g_clear_object(&e->icons.cancel);
     for (guint i = 0; i < e->models->len; i++)
@@ -889,8 +886,6 @@ typedef struct {
     GWeakRef item;
     GIcon *source;
     int pixels;
-    gboolean symbolic;
-    GdkRGBA foreground;
 } IconRequest;
 
 static void free_icon_request(gpointer data)
@@ -899,24 +894,6 @@ static void free_icon_request(gpointer data)
     g_weak_ref_clear(&request->item);
     g_object_unref(request->source);
     g_free(request);
-}
-
-/* Symbolic artwork supplies coverage, the widget supplies the color.
- * Only touch the worker's private pixbuf here, never the widget. */
-static void color_symbolic(GdkPixbuf *image, const GdkRGBA *color)
-{
-    guint8 rgb[] = {
-        CLAMP(color->red, 0, 1) * 255 + 0.5,
-        CLAMP(color->green, 0, 1) * 255 + 0.5,
-        CLAMP(color->blue, 0, 1) * 255 + 0.5
-    };
-    for (int y = 0; y < gdk_pixbuf_get_height(image); y++) {
-        guint8 *pixel = gdk_pixbuf_get_pixels(image) + y * gdk_pixbuf_get_rowstride(image);
-        for (int x = 0; x < gdk_pixbuf_get_width(image); x++, pixel += 4) {
-            memcpy(pixel, rgb, sizeof rgb);
-            pixel[3] = pixel[3] * CLAMP(color->alpha, 0, 1) + 0.5;
-        }
-    }
 }
 
 static GBytes *load_png(IconRequest *request, GCancellable *cancel)
@@ -935,10 +912,6 @@ static GBytes *load_png(IconRequest *request, GCancellable *cancel)
     g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream_at_scale(
         stream, pixels, pixels, TRUE, cancel, NULL);
     if (!image || g_cancellable_is_cancelled(cancel)) return NULL;
-    if (request->symbolic) {
-        if (!gdk_pixbuf_get_has_alpha(image)) return NULL;
-        color_symbolic(image, &request->foreground);
-    }
     char *png = NULL;
     gsize length;
     if (!gdk_pixbuf_save_to_buffer(image, &png, &length, "png", NULL, NULL)) return NULL;
@@ -965,27 +938,6 @@ static void icon_ready(GObject *source, GAsyncResult *result, gpointer data)
     }
 }
 
-static GdkRGBA bar_foreground(GtkWidget *bar)
-{
-    GdkRGBA color;
-#if GTK_CHECK_VERSION(4, 10, 0)
-    gtk_widget_get_color(bar, &color);
-#else
-    gtk_style_context_get_color(gtk_widget_get_style_context(bar), &color);
-#endif
-    return color;
-}
-
-/* GTK has no notify signal for computed CSS color. A hidden bar also
- * receives no frame ticks, so sample only layouts with symbolic icons. */
-static gboolean check_foreground(gpointer data)
-{
-    Export *e = data;
-    GdkRGBA color = bar_foreground(e->bar);
-    if (!gdk_rgba_equal(&color, &e->icons.foreground)) schedule(e);
-    return G_SOURCE_CONTINUE;
-}
-
 static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
                         int scale, IconLayout *layout)
 {
@@ -993,23 +945,28 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
     if (g_variant_get_size(serialized) > MAX_ICON_BYTES + 64) return;
     g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
     const int size = 16;
-    gboolean symbolic = FALSE;
 
     const char *const *names = G_IS_THEMED_ICON(icon)
         ? g_themed_icon_get_names(G_THEMED_ICON(icon)) : NULL;
     if (names && names[0]) {
         dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
         dbusmenu_menuitem_property_set_bool(item, "icon-visible", TRUE);
+        /* GTK may fall back to regular artwork for a symbolic request. */
+        if (g_str_has_suffix(names[0], "-symbolic") ||
+            g_str_has_suffix(names[0], "-symbolic-rtl") ||
+            g_str_has_suffix(names[0], "-symbolic-ltr")) return;
     }
     if (layout->requests >= MAX_ICON_REQUESTS) return;
     if (names && names[0]) {
-        GtkIconTheme *theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(bar));
+        GtkIconTheme *theme = layout->theme;
         /* Avoid exporting GTK's missing-image placeholder. */
         while (*names && !gtk_icon_theme_has_icon(theme, *names)) names++;
         if (!*names) return;
         g_autoptr(GtkIconPaintable) paintable = gtk_icon_theme_lookup_by_gicon(
             theme, icon, size, scale, gtk_widget_get_direction(bar), 0);
-        symbolic = gtk_icon_paintable_is_symbolic(paintable);
+        /* A late PNG can replace the desktop's themed icon. Only the
+         * menu consumer knows the palette for a symbolic mask. */
+        if (gtk_icon_paintable_is_symbolic(paintable)) return;
         g_autoptr(GFile) file = gtk_icon_paintable_get_file(paintable);
         if (!file) return;
         g_clear_object(&icon);
@@ -1032,14 +989,6 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
     g_weak_ref_init(&request->item, item);
     request->source = g_steal_pointer(&icon);
     request->pixels = size * scale;
-    request->symbolic = symbolic;
-    if (symbolic) {
-        if (!layout->has_symbolic) {
-            layout->foreground = bar_foreground(bar);
-            layout->has_symbolic = TRUE;
-        }
-        request->foreground = layout->foreground;
-    }
     g_autoptr(GTask) task = g_task_new(NULL, layout->cancel, icon_ready, NULL);
     g_task_set_task_data(task, request, free_icon_request);
     g_task_set_priority(task, G_PRIORITY_LOW);
@@ -1176,7 +1125,10 @@ static gboolean rebuild(gpointer data)
     Export *e = data;
     e->idle = 0;
     disconnect_models(e);
-    e->icons = (IconLayout){ .cancel = g_cancellable_new() };
+    e->icons = (IconLayout){
+        .cancel = g_cancellable_new(),
+        .theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))
+    };
     gpointer groups[] = {e->window, gtk_window_get_application(e->window)};
     for (guint i = 0; i < G_N_ELEMENTS(groups); i++) {
         if (!G_IS_ACTION_GROUP(groups[i])) continue;
@@ -1191,10 +1143,8 @@ static gboolean rebuild(gpointer data)
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
     e->complete = TRUE;
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
-    observe(e, G_OBJECT(gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))), "changed");
+    observe(e, G_OBJECT(e->icons.theme), "changed");
     if (model) append_model(e, root, model, 0, NULL, 0, &(SectionState){0});
-    if (e->icons.has_symbolic)
-        e->icons.color_timer = g_timeout_add_seconds(1, check_foreground, e);
     g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
     /* Start observing after construction to avoid scheduling our own rebuild. */
     if (e->probe_rows) {
