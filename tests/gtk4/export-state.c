@@ -473,6 +473,8 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
+    while (!e->registrar || !exports[1]->registrar) g_main_context_iteration(NULL, TRUE);
+    g_assert_true(e->registrar == exports[1]->registrar);
     /* Unrelated actions must preserve the exported tree and item IDs. */
     DbusmenuMenuitem *original = g_object_ref(e->root);
     g_autoptr(GSimpleAction) other = g_simple_action_new("other", NULL);

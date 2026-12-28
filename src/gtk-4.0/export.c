@@ -32,6 +32,9 @@ typedef struct {
     struct org_kde_kwin_appmenu *menu;
 } Export;
 
+static void visibility(Export *e);
+static gboolean rebuild(gpointer data);
+
 /* A command remains usable between a model edit and the idle rebuild
  * only if its source row and every enclosing link survived the edit. */
 typedef struct MenuRow {
@@ -92,8 +95,6 @@ static void free_action(gpointer data, GClosure *closure)
     g_free(a);
 }
 
-static void visibility(Export *e);
-
 static void activate(DbusmenuMenuitem *item, guint time, Action *a)
 {
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->widget);
@@ -113,8 +114,6 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
         visibility(e);
     }
 }
-
-static gboolean rebuild(gpointer data);
 
 static void schedule(gpointer data)
 {
@@ -142,6 +141,8 @@ static void disconnect_models(Export *e)
     g_clear_object(&e->probe_anchor);
     g_clear_object(&e->probe_model);
 }
+
+/* Keyboard shortcuts */
 
 static gboolean set_shortcut(DbusmenuMenuitem *item, guint key, GdkModifierType mods)
 {
@@ -202,6 +203,8 @@ static gboolean window_shortcut(GtkWindow *window, DbusmenuMenuitem *item, Actio
     }
     return FALSE;
 }
+
+/* Widget-scoped action lookup */
 
 /* A private group has no public getter. Let GTK resolve each detailed
  * action in an unmapped popover in the bar's action scope. A permanent
@@ -301,6 +304,8 @@ static void bind_probe_state(Export *e, GtkWidget *row, DbusmenuMenuitem *item)
     probe_active_changed(row, active, item);
     g_signal_connect_object(row, "notify::active", G_CALLBACK(probe_active_changed), item, 0);
 }
+
+/* Lazy submenus and stable link IDs */
 
 static gpointer action_group(Export *e, const char *name)
 {
@@ -529,6 +534,8 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, MenuRow **path,
     g_signal_connect_object(item, "event", G_CALLBACK(submenu_event), e->pending, 0);
     return item;
 }
+
+/* GMenuModel to DBusMenu translation */
 
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
                         int index, char *name, GtkWidget *row, MenuRow *path)
@@ -762,6 +769,8 @@ static gboolean rebuild(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* Wayland publication and D-Bus readiness */
+
 static void announced(void *data, struct wl_registry *registry, uint32_t id,
                       const char *interface, uint32_t version)
 {
@@ -835,6 +844,50 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
     wl_registry_add_listener(e->registry, &listener, e);
     e->registrar = registrar_watch(e->bus, e->pending, registrar_changed);
 }
+
+static gboolean verify(gpointer data)
+{
+    Export *e = data;
+    e->verify = 0;
+    const char *name = g_dbus_connection_get_unique_name(e->bus);
+    g_dbus_connection_call(e->bus, name, e->path, "com.canonical.dbusmenu", "GetLayout",
+        g_variant_new("(ii@as)", 0, 0, g_variant_new_strv(NULL, 0)), NULL,
+        G_DBUS_CALL_FLAGS_NONE, 2000, e->pending, ready, g_object_ref(e->pending));
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean acquire_bus(gpointer data);
+
+static void connected(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GCancellable) token = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, &error);
+    Export *e = g_object_get_data(G_OBJECT(token), KEY);
+    if (!e) return;
+    if (!bus) {
+        retry(e, acquire_bus, error);
+        return;
+    }
+    e->retries = 0;
+    e->bus = g_steal_pointer(&bus);
+    e->server = dbusmenu_server_new(e->path);
+    g_signal_connect_swapped(e->bar, "direction-changed", G_CALLBACK(schedule), e);
+    g_signal_connect_swapped(e->bar, "notify::scale-factor", G_CALLBACK(schedule), e);
+    g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
+    rebuild(e);
+    e->verify = g_idle_add(verify, e);
+}
+
+static gboolean acquire_bus(gpointer data)
+{
+    Export *e = data;
+    e->verify = 0;
+    g_bus_get(G_BUS_TYPE_SESSION, e->pending, connected, g_object_ref(e->pending));
+    return G_SOURCE_REMOVE;
+}
+
+/* Window and bar lifetime */
 
 static void cleanup(gpointer data)
 {
@@ -915,48 +968,6 @@ static void root_changed(Export *e)
 {
     if (e->hidden || gtk_widget_get_root(e->bar) != GTK_ROOT(e->window))
         detach(GTK_WIDGET(e->window), e);
-}
-
-static gboolean verify(gpointer data)
-{
-    Export *e = data;
-    e->verify = 0;
-    const char *name = g_dbus_connection_get_unique_name(e->bus);
-    g_dbus_connection_call(e->bus, name, e->path, "com.canonical.dbusmenu", "GetLayout",
-        g_variant_new("(ii@as)", 0, 0, g_variant_new_strv(NULL, 0)), NULL,
-        G_DBUS_CALL_FLAGS_NONE, 2000, e->pending, ready, g_object_ref(e->pending));
-    return G_SOURCE_REMOVE;
-}
-
-static gboolean acquire_bus(gpointer data);
-
-static void connected(GObject *source, GAsyncResult *result, gpointer data)
-{
-    g_autoptr(GCancellable) token = data;
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, &error);
-    Export *e = g_object_get_data(G_OBJECT(token), KEY);
-    if (!e) return;
-    if (!bus) {
-        retry(e, acquire_bus, error);
-        return;
-    }
-    e->retries = 0;
-    e->bus = g_steal_pointer(&bus);
-    e->server = dbusmenu_server_new(e->path);
-    g_signal_connect_swapped(e->bar, "direction-changed", G_CALLBACK(schedule), e);
-    g_signal_connect_swapped(e->bar, "notify::scale-factor", G_CALLBACK(schedule), e);
-    g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
-    rebuild(e);
-    e->verify = g_idle_add(verify, e);
-}
-
-static gboolean acquire_bus(gpointer data)
-{
-    Export *e = data;
-    e->verify = 0;
-    g_bus_get(G_BUS_TYPE_SESSION, e->pending, connected, g_object_ref(e->pending));
-    return G_SOURCE_REMOVE;
 }
 
 void export_bar(GtkWindow *window, GtkWidget *bar)
