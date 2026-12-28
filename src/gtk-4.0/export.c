@@ -959,11 +959,17 @@ static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serial
     if (layout->requests >= MAX_ICON_REQUESTS) return;
     if (names && names[0]) {
         GtkIconTheme *theme = layout->theme;
-        /* Avoid exporting GTK's missing-image placeholder. */
-        while (*names && !gtk_icon_theme_has_icon(theme, *names)) names++;
+        GtkTextDirection direction = gtk_widget_get_direction(bar);
+        /* Avoid requesting GTK's placeholder from incomplete themes. */
+        const char *suffix = direction == GTK_TEXT_DIR_RTL ? "-rtl" : "-ltr";
+        for (; *names; names++) {
+            if (gtk_icon_theme_has_icon(theme, *names)) break;
+            g_autofree char *variant = g_strconcat(*names, suffix, NULL);
+            if (gtk_icon_theme_has_icon(theme, variant)) break;
+        }
         if (!*names) return;
         g_autoptr(GtkIconPaintable) paintable = gtk_icon_theme_lookup_by_gicon(
-            theme, icon, size, scale, gtk_widget_get_direction(bar), 0);
+            theme, icon, size, scale, direction, 0);
         /* A late PNG can replace the desktop's themed icon. Only the
          * menu consumer knows the palette for a symbolic mask. */
         if (gtk_icon_paintable_is_symbolic(paintable)) return;
@@ -1455,6 +1461,7 @@ static void connected(GObject *source, GAsyncResult *result, gpointer data)
     e->retries = 0;
     e->bus = g_steal_pointer(&bus);
     e->server = dbusmenu_server_new(e->path);
+    g_signal_connect_swapped(e->bar, "direction-changed", G_CALLBACK(schedule), e);
     g_signal_connect_swapped(e->bar, "notify::scale-factor", G_CALLBACK(schedule), e);
     g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
     rebuild(e);

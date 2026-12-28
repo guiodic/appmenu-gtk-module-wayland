@@ -155,6 +155,12 @@ static void check_theme_icons(GtkWidget *bar)
     gdk_pixbuf_fill(mask, 0x3584e4ff);
     g_assert_true(gdk_pixbuf_save(mask, regular, "png", NULL, NULL));
 
+    g_autofree char *ltr = g_build_filename(actions, "arrow-ltr.png", NULL);
+    g_autofree char *rtl = g_build_filename(actions, "arrow-rtl.png", NULL);
+    g_assert_true(gdk_pixbuf_save(mask, ltr, "png", NULL, NULL));
+    gdk_pixbuf_fill(mask, 0xff8000ff);
+    g_assert_true(gdk_pixbuf_save(mask, rtl, "png", NULL, NULL));
+
     g_autoptr(GtkIconTheme) theme = gtk_icon_theme_new();
     gtk_icon_theme_set_theme_name(theme, "hicolor");
     gtk_icon_theme_set_search_path(theme, (const char *[]){dir, NULL});
@@ -166,6 +172,7 @@ static void check_theme_icons(GtkWidget *bar)
         gboolean expect_png;
     } cases[] = {
         { "appmenu-test", NULL, TRUE },
+        { "appmenu-missing", NULL, FALSE },
         { "appmenu-test-symbolic", NULL, FALSE },
         { "appmenu-missing", "appmenu-test-symbolic", FALSE },
         { "appmenu-missing-symbolic", "appmenu-test", FALSE },
@@ -192,6 +199,22 @@ static void check_theme_icons(GtkWidget *bar)
         }
         g_object_unref(item);
     }
+    g_autoptr(GIcon) arrow = g_themed_icon_new("arrow");
+    g_autoptr(GVariant) serialized = g_icon_serialize(arrow);
+    g_autoptr(GtkWidget) widget = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
+    const guint8 colors[][3] = {{0x35, 0x84, 0xe4}, {0xff, 0x80, 0}};
+    for (int i = 0; i < 2; i++) {
+        gtk_widget_set_direction(widget, i ? GTK_TEXT_DIR_RTL : GTK_TEXT_DIR_LTR);
+        DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+        IconLayout layout = { .cancel = g_cancellable_new(), .theme = theme };
+        export_icon(widget, item, serialized, scale, &layout);
+        drain_icons(layout.cancel);
+        g_autoptr(GdkPixbuf) result = decode_icon(item);
+        assert_pixel_channels(result, 0, colors[i], sizeof colors[i]);
+        g_object_unref(item);
+    }
+    g_assert_cmpint(g_remove(ltr), ==, 0);
+    g_assert_cmpint(g_remove(rtl), ==, 0);
     g_assert_cmpint(g_remove(regular), ==, 0);
     g_assert_cmpint(g_remove(path), ==, 0);
     g_assert_cmpint(g_remove(index_path), ==, 0);
