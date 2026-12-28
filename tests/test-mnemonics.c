@@ -763,6 +763,16 @@ static void test_dynamic_icons(void)
         g_assert_nonnull(item);
         g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, "document-open");
     }
+
+    /* Attach a submenu to an item whose insertion has already been processed. */
+    GtkWidget *late = gtk_menu_new();
+    gtk_menu_item_set_submenu(GTK_MENU_ITEM(entries[0]), late);
+    drain();
+    GtkWidget *child = append_icon_item(late);
+    drain();
+    item = dbusmenu_gtk_parse_get_cached_item(child);
+    g_assert_nonnull(item);
+    g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, "document-open");
     gtk_widget_destroy(owner);
     drain();
 }
