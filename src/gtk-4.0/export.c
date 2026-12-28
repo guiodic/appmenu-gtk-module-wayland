@@ -1200,7 +1200,7 @@ static void parent_unmapped(GtkWidget *parent, GObject *token)
 
 static void root_changed(Export *e)
 {
-    if (gtk_widget_get_root(e->bar) != GTK_ROOT(e->window))
+    if (e->hidden || gtk_widget_get_root(e->bar) != GTK_ROOT(e->window))
         detach(GTK_WIDGET(e->window), e);
 }
 
