@@ -879,7 +879,9 @@ static gboolean mnemonic(GtkEventControllerKey *keys, guint key, guint code,
 
 static void visibility(Export *e)
 {
+    /* Hiding a stack page itself would select a different page. */
     gboolean hide = e->menu && e->registrar && e->registrar->ready && e->complete &&
+                    !GTK_IS_STACK(gtk_widget_get_parent(e->bar)) &&
                     g_strcmp0(g_getenv("APPMENU4_HIDE"), "0") != 0;
     if (hide != e->hidden) {
         e->hidden = hide;
@@ -1189,9 +1191,16 @@ static void detach(GtkWidget *widget, Export *e)
     if (restore && !g_object_get_data(G_OBJECT(bar), KEY)) gtk_widget_set_visible(bar, TRUE);
 }
 
+/* A hidden bar cannot emit another unmap when its page disappears. */
+static void parent_unmapped(GtkWidget *parent, GObject *token)
+{
+    Export *e = g_object_get_data(token, KEY);
+    if (e && e->hidden) detach(parent, e);
+}
+
 static void root_changed(Export *e)
 {
-    if (gtk_widget_get_root(e->bar) != GTK_ROOT(e->window))
+    if (e->hidden || gtk_widget_get_root(e->bar) != GTK_ROOT(e->window))
         detach(GTK_WIDGET(e->window), e);
 }
 
@@ -1241,7 +1250,13 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
 {
     static guint serial;
     if (!GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(bar))) return;
-    if (g_object_get_data(G_OBJECT(window), KEY)) return;
+    Export *current = g_object_get_data(G_OBJECT(window), KEY);
+    if (current) {
+        /* The application may have shown the bar again. Its next unmap
+         * belongs to the application, even if we originally hid it. */
+        if (current->bar == bar) current->hidden = FALSE;
+        return;
+    }
     Export *e = g_new0(Export, 1);
     e->pending = g_cancellable_new();
     g_object_set_data(G_OBJECT(e->pending), KEY, e);
@@ -1261,5 +1276,8 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     g_signal_connect_swapped(bar, "notify::root", G_CALLBACK(root_changed), e);
     g_signal_connect(window, "unmap", G_CALLBACK(detach), e);
     g_signal_connect(bar, "unmap", G_CALLBACK(detach), e);
+    GtkWidget *parent = gtk_widget_get_parent(bar);
+    if (parent != GTK_WIDGET(window))
+        g_signal_connect_object(parent, "unmap", G_CALLBACK(parent_unmapped), e->pending, 0);
     acquire_bus(e);
 }

@@ -204,7 +204,12 @@ GTK_PATH="$PWD/build4/gtk4${GTK_PATH:+:$GTK_PATH}" GDK_BACKEND=wayland \
 
 The demo menu was reported visible in Material Decoration on Plasma Wayland.
 One mapped GtkPopoverMenuBar is exported per window. If it is removed,
-the first remaining mapped bar in widget order takes over. Hamburger menus
+the first remaining mapped bar in widget order takes over. This also applies
+when a hidden bar’s container is unmapped, for example on a GtkStack page
+change. A bar that is itself a GtkStack page stays visible locally to avoid
+switching pages. GTK emits no notification when an application hides an
+already hidden bar, so the module cannot detect that request.
+Hamburger menus
 are ignored. Repeating an Alt mnemonic cycles through matching headings
 while the local bar is hidden.
 
