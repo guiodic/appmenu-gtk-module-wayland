@@ -1,7 +1,7 @@
 # GTK global menu on Plasma Wayland
 
 GTK3 is enabled by default. For GTK4 applications with a `GtkPopoverMenuBar`,
-see [GTK4 support](#gtk4-support-cmake) and [Plasma startup](#optional-plasma-startup-for-gtk4).
+see [GTK4 support](#gtk4-support-cmake).
 
 ## GTK3
 
@@ -249,23 +249,17 @@ the caller of each action. Plasma decorations and panel widgets can use
 different D-Bus connections from the registrar. For a sensitive application,
 launch a new process with `APPMENU4_DISABLE=1` to prevent export entirely.
 
-### Optional Plasma startup for GTK4
+### Installing the GTK4 module
 
-To enable the module for your own Plasma Wayland sessions, use a fresh build
-directory and configure the prefix before building.
+After building with CMake, run `sudo cmake --install build4`. The default
+prefix is `/usr`. CMake installs `libappmenu4.so` under
+`<libdir>/gtk-4.0/<gtk_binary_version>/immodules/`. For a custom prefix,
+make sure the installation directory matches the GTK4 library in use.
 
-```sh
-cmake -S . -B build4-user -DBUILD_GTK3=OFF -DBUILD_GTK4=ON \
-    -DCMAKE_INSTALL_PREFIX="$HOME/.local" -DGTK4_PLASMA_ENV=ON \
-    -DGTK4_PLASMA_ENV_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/plasma-workspace/env"
-cmake --build build4-user
-cmake --install build4-user
-```
+Restart GTK4 applications to load the module. No Plasma startup script or
+changes to `GTK_PATH` or `GTK_IM_MODULE` are needed for a standard installation.
+GTK4 can load the module on other desktops too. Menu export requires Wayland.
+Set `APPMENU4_DISABLE=1` to disable the module for an application.
 
-Sign out and back in. To undo, move appmenu-gtk4.sh out of that env directory
-and sign in again. For one application use APPMENU4_DISABLE=1.
-The script adds a private GTK_PATH root containing only the GTK4 ABI directory.
-It preserves GTK_IM_MODULE, GTK_MODULES and existing GTK_PATH entries.
-Do not generate giomodule.cache in the private directory.
-For system packages use a root-owned prefix and the default system env
-directory. GTK4_PLASMA_ENV defaults to OFF. The GTK3 session script is separate.
+If you installed the old `appmenu-gtk4.sh`, remove it from
+`plasma-workspace/env` and sign out and back in to clear the old search path.

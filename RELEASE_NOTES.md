@@ -12,8 +12,8 @@ are outside its scope.
   to keep the local bar visible.
 
 GTK3 remains enabled by default. To build both modules, add
-`-DBUILD_GTK4=ON` to the CMake configuration. Plasma session startup is
-optional and leaves the existing input method unchanged.
+`-DBUILD_GTK4=ON` to the CMake configuration. GTK4 loads the installed module from its
+standard immodules directory. No session script or input method changes
+are required.
 
-See the [GTK4 build instructions](README.md#gtk4-support-cmake) and
-[Plasma startup instructions](README.md#optional-plasma-startup-for-gtk4).
+See the [GTK4 build and installation instructions](README.md#gtk4-support-cmake).
