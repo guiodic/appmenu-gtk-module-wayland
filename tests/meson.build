@@ -22,12 +22,11 @@ if build_gtk3 and get_option('tests')
 #    test('radio',radio)
     hello = executable('hello',join_paths('demos','hello.c'), dependencies: gtk3)
 #    test('hello',hello)
-    # test-mnemonics.c includes datastructs.c to exercise the private handler.
+    # test-mnemonics.c includes datastructs.c and support.c to simulate parser and bus failures.
     mnemonic_sources = files(
         'test-mnemonics.c',
         '../src/appmenu-gtk-module.c',
         '../src/hijack.c',
-        '../src/support.c',
         '../src/blacklist.c',
         '../src/platform.c',
     )

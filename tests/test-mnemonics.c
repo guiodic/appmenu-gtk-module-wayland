@@ -16,6 +16,7 @@ static GDBusConnection *test_bus_get_finish(GAsyncResult *result, GError **error
 #define g_bus_get test_bus_get
 #define g_bus_get_finish test_bus_get_finish
 #include "../src/datastructs.c"
+#include "../src/support.c"
 #undef dbusmenu_gtk_parse_menu_structure
 #undef g_bus_get
 #undef g_bus_get_finish
@@ -419,8 +420,7 @@ static void test_parse_failure(void)
     g_assert_cmpuint(parse_failures, >, failures);
     WindowData *data = gtk_window_peek_window_data(GTK_WINDOW(test_window));
     g_assert_null(data->menus);
-    g_assert_null(data->dbusmenu_servers);
-    g_assert_null(data->appmenu_request);
+    g_assert_null(data->published_server);
     g_assert_cmpuint(bus_requests, ==, before);
     assert_export(test_window, NULL);
     assert_native_menu_path(test_window, "_GTK_MENUBAR_OBJECT_PATH", "/native/menubar");
@@ -509,12 +509,12 @@ static void test_export_lifecycle(void)
     assert_export(test_window, second);
     assert_mnemonic_forwarded(first, FALSE);
     assert_mnemonic_forwarded(second, TRUE);
-    /* A server retained by a bar is not enough if it is absent from the list. */
+    /* A local server alone must not receive global mnemonics. */
     WindowData *window_data = gtk_window_peek_window_data(GTK_WINDOW(test_window));
-    GSList *saved = window_data->dbusmenu_servers;
-    window_data->dbusmenu_servers = NULL;
+    DbusmenuServer *saved = window_data->published_server;
+    window_data->published_server = NULL;
     assert_mnemonic_forwarded(second, FALSE);
-    window_data->dbusmenu_servers = saved;
+    window_data->published_server = saved;
     /* Removing a non-published menu must preserve the newest export. */
     gtk_widget_destroy(first);
     assert_export(test_window, second);
@@ -538,50 +538,8 @@ static void test_export_lifecycle(void)
     gtk_widget_realize(fresh);
     assert_export(test_window, fresh);
     assert_mnemonic_forwarded(fresh, TRUE);
-    /* Async failures withdraw the export, retry, and back off without blocking. */
-    WindowData *fresh_data = gtk_window_peek_window_data(GTK_WINDOW(test_window));
-    fail_session_bus = TRUE;
-    update_window_appmenu(GTK_WINDOW(test_window), fresh_data);
-    g_assert_nonnull(fresh_data->appmenu_request);
-    assert_export(test_window, NULL);
-    assert_mnemonic_forwarded(fresh, FALSE);
-    drain();
-    g_assert_cmpuint(fresh_data->appmenu_retry_id, !=, 0);
-    g_assert_cmpuint(fresh_data->appmenu_retry_delay, ==, 2);
-    guint previous_retry = fresh_data->appmenu_retry_id;
-    /* Force the next attempt; the GTK loop must continue processing. */
-    update_window_appmenu(GTK_WINDOW(test_window), fresh_data);
-    g_assert_null(g_main_context_find_source_by_id(NULL, previous_retry));
-    drain();
-    g_assert_cmpuint(fresh_data->appmenu_retry_delay, ==, 4);
-    for (guint attempt = 0; attempt < 5; attempt++) {
-        update_window_appmenu(GTK_WINDOW(test_window), fresh_data);
-        drain();
-    }
-    g_assert_cmpuint(fresh_data->appmenu_retry_delay, ==, 30);
-    /* Return to a short retry to keep this integration test bounded. */
-    fresh_data->appmenu_retry_delay = 1;
-    update_window_appmenu(GTK_WINDOW(test_window), fresh_data);
-    drain();
-    fail_session_bus = FALSE;
-    assert_export(test_window, fresh);
-    assert_mnemonic_forwarded(fresh, TRUE);
-    g_assert_cmpuint(fresh_data->appmenu_retry_id, ==, 0);
-    g_assert_cmpuint(fresh_data->appmenu_retry_delay, ==, 0);
-    fail_session_bus = TRUE;
-    update_window_appmenu(GTK_WINDOW(test_window), fresh_data);
-    drain();
-    guint pending_retry = fresh_data->appmenu_retry_id;
-    gtk_widget_unrealize(fresh);
-    g_assert_null(g_main_context_find_source_by_id(NULL, pending_retry));
-    gtk_widget_realize(fresh);
-    drain();
-    pending_retry = fresh_data->appmenu_retry_id;
-    g_assert_cmpuint(pending_retry, !=, 0);
     gtk_widget_destroy(test_window);
-    fail_session_bus = FALSE;
     drain();
-    g_assert_null(g_main_context_find_source_by_id(NULL, pending_retry));
     name("ReleaseName", "org.kde.kappmenuview");
 }
 
@@ -600,7 +558,9 @@ static void complete_delayed_requests(void)
 static void test_initial_bus_failure(void)
 {
     ensure_test_hooks();
+    clear_name_watchers();
     fail_session_bus = TRUE;
+    watch_registrar_dbus();
     GtkWidget *test_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(test_window), box);
@@ -612,8 +572,22 @@ static void test_initial_bus_failure(void)
     g_assert_nonnull(gtk_menu_shell_get_menu_shell_data(GTK_MENU_SHELL(menubar))->pending_root);
     drain();
     assert_export(test_window, NULL);
-    g_assert_cmpuint(data->appmenu_retry_id, !=, 0);
-    fail_session_bus = FALSE;
+    g_assert_cmpuint(watcher_retry_id, !=, 0);
+    guint before = bus_requests;
+    for (guint next = 2; next <= 32; next *= 2) {
+        g_assert_cmpuint(watcher_retry_delay, ==, MIN(next, 30));
+        watch_registrar_dbus();
+        g_assert_cmpuint(bus_requests, ==, before);
+        /* Dispatch the scheduled retry without waiting for the backoff. */
+        if (next == 32)
+            fail_session_bus = FALSE;
+        g_source_set_ready_time(g_main_context_find_source_by_id(NULL, watcher_retry_id), 0);
+        drain();
+        before++;
+        g_assert_cmpuint(bus_requests, ==, before);
+    }
+    g_assert_cmpuint(watcher_retry_id, ==, 0);
+    g_assert_cmpuint(watcher_retry_delay, ==, 0);
     /* No realize, connect, or explicit update after the bus becomes available. */
     assert_export(test_window, menubar);
     gtk_widget_destroy(test_window);
@@ -669,7 +643,7 @@ static void test_real_initial_bus_failure(void)
     WindowData *data = gtk_window_peek_window_data(GTK_WINDOW(test_window));
     g_assert_nonnull(data);
     g_assert_null(data->published_server);
-    g_assert_cmpuint(data->appmenu_retry_id, !=, 0);
+    g_assert_cmpuint(watcher_retry_id, !=, 0);
     g_assert_false(appmenu_registrar_present());
     g_assert_false(appmenu_mnemonic_receiver_present());
     /* The pending model must still track changes made before registration. */
@@ -784,11 +758,14 @@ static void test_menu_publication(void)
     drain();
 }
 
-static void test_slow_bus_cancellation(void)
+static void test_shared_bus_lookup(void)
 {
     ensure_test_hooks();
+    clear_name_watchers();
+    assert_export(window, NULL);
     delay_session_bus = TRUE;
     guint before = bus_requests;
+    watch_registrar_dbus();
     GtkWidget *test_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(test_window), box);
@@ -796,7 +773,15 @@ static void test_slow_bus_cancellation(void)
     gtk_widget_show_all(test_window);
     WindowData *data = gtk_window_peek_window_data(GTK_WINDOW(test_window));
     g_assert_cmpuint(bus_requests, ==, before + 1);
-    GCancellable *original = g_object_ref(data->appmenu_request);
+    GtkWidget *other = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *other_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(other), other_box);
+    append_bar(other_box);
+    gtk_widget_show_all(other);
+    GtkWidget *weak_window = other;
+    g_object_add_weak_pointer(G_OBJECT(other), (gpointer *)&weak_window);
+    gtk_widget_destroy(other);
+    g_assert_null(weak_window);
     gboolean ticked = FALSE;
     g_idle_add(heartbeat, &ticked);
     drain();
@@ -804,10 +789,9 @@ static void test_slow_bus_cancellation(void)
     g_assert_null(data->published_server);
     /* A slow reply must not trigger overlapping timer-based requests. */
     g_assert_cmpuint(bus_requests, ==, before + 1);
-    g_assert_cmpuint(data->appmenu_retry_id, ==, 0);
+    g_assert_cmpuint(watcher_retry_id, ==, 0);
     GtkWidget *second = append_bar(box);
-    g_assert_true(g_cancellable_is_cancelled(original));
-    g_object_unref(original);
+    g_assert_cmpuint(g_list_length(delayed_requests), ==, 1);
     MenuShellData *shell = gtk_menu_shell_peek_menu_shell_data(GTK_MENU_SHELL(second));
     g_assert_nonnull(shell->pending_root);
     g_object_ref(second);
@@ -817,19 +801,10 @@ static void test_slow_bus_cancellation(void)
     delay_session_bus = FALSE;
     complete_delayed_requests();
     assert_export(test_window, first);
-    g_assert_cmpuint(data->appmenu_retry_id, ==, 0);
-    /* A reply after destruction must neither retain nor resurrect the window. */
-    delay_session_bus = TRUE;
-    update_window_appmenu(GTK_WINDOW(test_window), data);
-    GCancellable *pending = g_object_ref(data->appmenu_request);
-    GtkWidget *weak_window = test_window;
-    g_object_add_weak_pointer(G_OBJECT(test_window), (gpointer *)&weak_window);
+    g_assert_cmpuint(watcher_retry_id, ==, 0);
+    assert_export(window, bar);
+    g_assert_cmpuint(bus_requests, ==, before + 1);
     gtk_widget_destroy(test_window);
-    g_assert_true(g_cancellable_is_cancelled(pending));
-    g_object_unref(pending);
-    g_assert_null(weak_window);
-    delay_session_bus = FALSE;
-    complete_delayed_requests();
     g_assert_null(delayed_requests);
 }
 
@@ -879,7 +854,7 @@ static void test_application_menubar(void)
         g_assert_nonnull(native_path);
         g_free(native_path);
         WindowData *native_data = gtk_window_peek_window_data(GTK_WINDOW(native_window));
-        g_assert_null(native_data->dbusmenu_servers);
+        g_assert_null(native_data->published_server);
         gtk_widget_destroy(native_window);
         GtkWidget *test_window = gtk_application_window_new(app);
         gtk_container_add(GTK_CONTAINER(test_window), gtk_label_new("Application menu regression"));
@@ -1060,7 +1035,7 @@ int main(int argc, char **argv)
     g_test_add_func("/appmenu/parse-failure", test_parse_failure);
     g_test_add_func("/appmenu/initial-bus-failure", test_initial_bus_failure);
     g_test_add_func("/appmenu/menu-publication", test_menu_publication);
-    g_test_add_func("/appmenu/slow-bus-cancellation", test_slow_bus_cancellation);
+    g_test_add_func("/appmenu/shared-bus-lookup", test_shared_bus_lookup);
     g_test_add_func("/appmenu/application-menubar", test_application_menubar);
     g_test_add_func("/appmenu/native-menu-path-release", test_native_menu_path_release);
     int result = g_test_run();

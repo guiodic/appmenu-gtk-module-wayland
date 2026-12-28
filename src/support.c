@@ -44,6 +44,7 @@ static const char *const WATCHED_NAMES[] = {
 enum { REGISTRAR_COUNT = 4, KDE_VIEWER_INDEX = REGISTRAR_COUNT };
 static uint watcher_ids[G_N_ELEMENTS(WATCHED_NAMES)] = { 0 };
 static bool bus_name_present[G_N_ELEMENTS(WATCHED_NAMES)] = { false };
+static GDBusConnection *session_bus;
 static bool watcher_request_pending;
 static guint watcher_retry_id;
 static guint watcher_retry_delay;
@@ -212,6 +213,11 @@ G_GNUC_INTERNAL void gtk_module_notify_menu_state(void)
 
 static void schedule_watcher_retry(void);
 
+G_GNUC_INTERNAL const gchar *appmenu_bus_name(void)
+{
+	return session_bus != NULL ? g_dbus_connection_get_unique_name(session_bus) : NULL;
+}
+
 static void clear_name_watchers(void)
 {
 	for (guint i = 0; i < G_N_ELEMENTS(WATCHED_NAMES); i++)
@@ -221,6 +227,8 @@ static void clear_name_watchers(void)
 		watcher_ids[i] = 0;
 		bus_name_present[i] = false;
 	}
+	g_clear_object(&session_bus);
+	appmenu_bus_changed();
 	gtk_module_notify_menu_state();
 }
 
@@ -286,6 +294,8 @@ static void watcher_bus_ready(GObject *source, GAsyncResult *result, gpointer un
 			watcher_ids[i] = g_bus_watch_name_on_connection(connection, WATCHED_NAMES[i],
 			    G_BUS_NAME_WATCHER_FLAGS_NONE, on_name_appeared, on_name_vanished,
 			    GUINT_TO_POINTER(i), NULL);
+		session_bus = g_steal_pointer(&connection);
+		appmenu_bus_changed();
 	}
 	g_clear_object(&connection);
 	g_clear_error(&error);
@@ -297,7 +307,7 @@ G_GNUC_INTERNAL void watch_registrar_dbus(void)
 #if (GTK_MAJOR_VERSION < 3) || defined(GDK_WINDOWING_WAYLAND) || defined(GDK_WINDOWING_X11)
 	/* Register only after acquiring a connection: a failed g_bus_watch_name()
 	 * lookup can otherwise leave nonzero IDs that never start watching. */
-	if (watcher_ids[0] != 0 || watcher_request_pending || watcher_retry_id != 0)
+	if (session_bus != NULL || watcher_request_pending || watcher_retry_id != 0)
 		return;
 	watcher_request_pending = true;
 	g_bus_get(G_BUS_TYPE_SESSION, NULL, watcher_bus_ready, NULL);
