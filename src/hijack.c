@@ -199,7 +199,10 @@ static void hijacked_window_map(GtkWidget *widget)
 	if (pre_hijacked_window_map != NULL)
 		pre_hijacked_window_map(widget);
 
-	gtk_window_republish_appmenu(GTK_WINDOW(widget));
+	/* GTK replaces the Wayland surface on map, but the menu server survives. */
+	GdkWindow *window = gtk_widget_get_window(widget);
+	if (window != NULL && GDK_IS_WAYLAND_WINDOW(window))
+		gtk_window_republish_appmenu(GTK_WINDOW(widget));
 }
 
 static void hijacked_window_unrealize(GtkWidget *widget)

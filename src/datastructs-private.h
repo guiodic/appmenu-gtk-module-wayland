@@ -37,6 +37,7 @@ struct _WindowData
 	guint appmenu_retry_id;
 	guint appmenu_retry_delay;
 	GCancellable *appmenu_request;
+	gchar *appmenu_bus_name;
 	gboolean x11_menu_paths_hidden;
 	char *x11_native_menubar_path;
 	char *x11_native_appmenu_path;
@@ -49,7 +50,7 @@ struct _MenuShellData
 {
 	GtkWindow *window;
 	DbusmenuServer *server;
-	DbusmenuMenuitem *pending_root; /* Owned until the bus is available. */
+	DbusmenuMenuitem *pending_root; /* Owned until server registration. */
 };
 
 #endif // DATASTRUCTSPRIVATE_H
