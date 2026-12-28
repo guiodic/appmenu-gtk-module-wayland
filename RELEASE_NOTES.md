@@ -16,4 +16,4 @@ CMake builds GTK3 by default and adds GTK4 when pkg-config finds
 GTK4 loads the installed module from its standard immodules directory.
 No session script or input method changes are required.
 
-See the [GTK4 build and installation instructions](README.md#gtk4-support-cmake).
+See the [GTK4 build and installation instructions](README.md#building-from-source).

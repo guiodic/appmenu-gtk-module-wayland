@@ -1,6 +1,9 @@
 # GTK 3/4 modules for Global Menu on Plasma Wayland
 
-The modules export the GTK3/4 application menu to dbus using the com.canonical.AppMenu interface.
+These modules export GTK3 and GTK4 application menus over D-Bus using the
+`com.canonical.dbusmenu` interface. On native Wayland, they use the
+[KDE AppMenu protocol](https://wayland.app/protocols/kde-appmenu) to
+associate each menu with its window.
 
 This enables the user to use the menu bar of the active GTK application in Plasma’s **Global Menu**
 widget or in a window decoration that supports global menus (e.g. [Material Decoration with LIM](https://github.com/guiodic/material-decoration)).
@@ -23,7 +26,9 @@ the window. The module does not turn it into a menu bar.
 4. Focus a window with a menu bar. Its menus should appear in the panel
    or decoration and follow the active window.
 
-GTK3 module is enabled by a script installet in `/etc/profile.d`. GTK4 uses a IM-MODULE installed in the default immodules directory.
+A session script in `/etc/profile.d` enables the GTK3 module. GTK4 loads its
+module automatically from the standard `immodules` directory without
+changing your input method.
 
 ## Building from source
 
@@ -44,7 +49,7 @@ cmake --build build
 sudo cmake --install build
 ```
 
-The default prefix is `/usr`. 
+The default prefix is `/usr`.
 
 ## If the menu is missing
 
@@ -53,6 +58,9 @@ normally has a menu bar. If the menu disappears from the window but never
 appears in Plasma, you can keep the local menu while troubleshooting.
 
 ### GTK4
+
+By default, the GTK4 module hides the local menu bar when the global menu
+is available and the module can export all commands.
 
 Quit the application completely, then start a new process with one of
 these settings. Replace `executable` with your application’s command.
@@ -98,3 +106,4 @@ distribution’s GLib schema trigger. GTK4 installs into the standard
 
 See the [packaging guide](docs/packaging.md) for install paths, upgrades,
 cross-compilation and the GTK3-only Meson build.
+See [Testing and integration](docs/testing.md) for regression tests and manual checks.
