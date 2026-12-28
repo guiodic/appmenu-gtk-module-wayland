@@ -380,6 +380,14 @@ static void connect_menu_mnemonic(GtkWidget *widget, gpointer user_data)
 
 static void schedule_fix(GtkWidget *widget);
 
+static void on_submenu_changed(GtkWidget *widget, GParamSpec *pspec, gpointer user_data)
+{
+	(void)pspec;
+	(void)user_data;
+	if (gtk_menu_item_get_submenu(GTK_MENU_ITEM(widget)) != NULL)
+		schedule_fix(widget);
+}
+
 static void on_menu_item_inserted(GtkMenuShell *shell, GtkWidget *child, gint position, gpointer user_data)
 {
 	(void)position;
@@ -412,6 +420,9 @@ static void fix_dbusmenu(GtkWidget *widget, gpointer user_data)
 
 	if (GTK_IS_MENU_ITEM(widget))
 	{
+		if (!g_signal_handler_find(widget, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_submenu_changed, NULL))
+			g_signal_connect(widget, "notify::submenu", G_CALLBACK(on_submenu_changed), NULL);
+
 		DbusmenuMenuitem *item = g_object_get_data(G_OBJECT(widget), "dbusmenu-gtk-item");
 
 		/* Parsed items may also be available through libdbusmenu's cache. */
