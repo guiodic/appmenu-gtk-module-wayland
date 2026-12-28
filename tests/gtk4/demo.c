@@ -1,5 +1,6 @@
 #include <gtk/gtk.h>
 #include <glib-unix.h>
+#include "pixels.h"
 
 static gboolean finish(gpointer data)
 {
@@ -163,6 +164,11 @@ static void add_controls(GtkWidget *window, GtkWidget *box, GMenu *menu)
     icon_item(commands, "Open", "document-open", "win.command::Open");
     icon_item(commands, "Save", "document-save", "win.command::Save");
     icon_item(commands, "Print", "document-print", "win.print");
+    g_autoptr(GdkPixbuf) swatch = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 16, 16);
+    gdk_pixbuf_fill(swatch, 0x3584e4ff);
+    g_autoptr(GMenuItem) blue = g_menu_item_new("Blue Swatch", "win.command::Blue");
+    g_menu_item_set_icon(blue, G_ICON(swatch));
+    g_menu_append_item(commands, blue);
     g_menu_append(commands, "Undo", "text.undo");
     g_menu_append(commands, "Redo", "text.redo");
     g_menu_append(commands, "Copy", "clipboard.copy");
@@ -233,6 +239,25 @@ static void destroy_on_close(GSimpleAction *action, GVariant *state, gpointer da
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "--interactive";
+    if (argc == 3 && g_str_equal(mode, "--check-icon")) {
+        g_autoptr(GVariant) reply = g_variant_parse(G_VARIANT_TYPE("(v)"), argv[2], NULL, NULL, NULL);
+        g_assert_nonnull(reply);
+        g_autoptr(GVariant) data = NULL;
+        g_variant_get(reply, "(v)", &data);
+        g_assert_true(g_variant_is_of_type(data, G_VARIANT_TYPE("ay")));
+        g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(data);
+        gsize length;
+        const guint8 *png = g_bytes_get_data(bytes, &length);
+        g_assert_cmpuint(length, >=, 20);
+        g_assert_cmpmem(png, 8, "\x89PNG\r\n\x1a\n", 8);
+        g_assert_cmpmem(png + length - 8, 4, "IEND", 4);
+        g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_bytes(bytes);
+        g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+        g_assert_nonnull(image);
+        const guint8 blue[] = {0x35, 0x84, 0xe4};
+        assert_pixel_channels(image, 0, blue, sizeof blue);
+        return 0;
+    }
     gboolean smoke = g_str_equal(mode, "--smoke");
     gboolean dbus = g_str_equal(mode, "--dbus");
     gboolean check_input = g_str_equal(mode, "--check-input");

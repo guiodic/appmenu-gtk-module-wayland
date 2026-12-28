@@ -60,6 +60,9 @@ expect Loaded enabled true
 call Event "$recent" closed '<0>' 0
 absent Loaded
 expect Save icon-name "'document-save'"
+expect Save icon-visible true
+expect "Blue Swatch" icon-visible true
+"$demo" --check-icon "$(call GetProperty "$(item "Blue Swatch")" icon-data)"
 call GetProperty "$(item Save)" shortcut | grep -q "'Control', 's'"
 expect Print enabled false
 absent Optional

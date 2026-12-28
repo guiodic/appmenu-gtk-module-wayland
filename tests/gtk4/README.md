@@ -84,7 +84,26 @@ Windows share an open count for application actions that accept the state
 change synchronously. GTK does not expose the identity of actions in inserted
 groups, so sharing a single such group across bars is unsupported.
 Clients that omit closed may leave the action open until
-teardown. Non-themed icons and custom widgets are not fully represented.
+teardown. Custom widgets are not fully represented.
+
+The demo’s Blue Swatch command carries an embedded icon. The D-Bus test
+decodes its PNG from `icon-data`, checks its color and verifies Save’s `icon-name`.
+The export-state test checks transparency and dimensions at 1×, 2× and the
+current display scale. A temporary theme verifies that regular icons supply
+both a name and a PNG. Symbolic requests and symbolic fallback artwork
+export only the requested name so a late PNG cannot override the desktop
+theme’s colors. The test also covers directional variants and themed SVGs
+using KDE’s `current-color-scheme` style. The loader skips themed SVGs
+larger than 1 MiB and retains their name.
+
+Each layout queues at most 128 icon loads across all submenus. Embedded
+images are limited to 1 MiB each and 8 MiB in total. Over-budget entries
+keep their commands and any theme names.
+PNG loading runs asynchronously. Replacing the layout or closing the window
+cancels outstanding requests. Theme and scale changes refresh the exported images.
+For file icons, the test uses `glib-compile-resources` from the GLib
+development tools on PATH. It verifies that a PNG embedded in a GResource
+is exported while the same PNG referenced by local path is ignored.
 
 The exporter evaluates hidden-when for win. and app. actions and the standard
 editing commands. action-missing still shows a disabled action, while

@@ -207,6 +207,15 @@ One mapped GtkPopoverMenuBar is exported per window. If it is removed,
 the first remaining mapped bar in widget order takes over. Hamburger menus
 are ignored. Repeating an Alt mnemonic cycles through matching headings
 while the local bar is hidden.
+
+Themed icons retain `icon-name`. For symbolic theme icons, the desktop
+chooses the artwork and colors. Themed SVGs with KDE’s `current-color-scheme`
+marker also use the desktop palette. If the desktop cannot resolve the name, the
+command may appear without an icon. Regular theme icons, embedded images
+and GResource icons can supply PNG data (`icon-data`) at 16 logical pixels
+scaled for the window.
+File paths supplied by menu models are ignored because models can be imported.
+
 Boolean `win.` and `app.` actions can populate lazy submenus through
 `submenu-action`. A shared action stays open until the last exported submenu
 using it closes. An empty lazy menu remains exported, but its state action

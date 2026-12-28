@@ -1,4 +1,5 @@
 #include "export.h"
+#include "icons.h"
 #include <gdk/wayland/gdkwayland.h>
 #include <libdbusmenu-glib/server.h>
 #include "appmenu.h"
@@ -23,6 +24,7 @@ typedef struct {
     GtkEventController *keys;
     GDBusConnection *bus;
     GCancellable *pending;
+    IconLayout icons;
     Registrar *registrar;
     char *path;
     GPtrArray *models, *edits, *submenus, *previous;
@@ -400,6 +402,8 @@ static void observe(Export *e, GObject *obj, const char *signal)
 /* A window can also be an observed action group. Keep its unmap handler. */
 static void disconnect_models(Export *e)
 {
+    if (e->icons.cancel) g_cancellable_cancel(e->icons.cancel);
+    g_clear_object(&e->icons.cancel);
     for (guint i = 0; i < e->models->len; i++)
         g_signal_handlers_disconnect_by_func(e->models->pdata[i], schedule, e);
     g_ptr_array_set_size(e->models, 0);
@@ -926,14 +930,8 @@ static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
         dbusmenu_menuitem_property_set(item, "label", label);
         g_autoptr(GVariant) serialized =
             g_menu_model_get_item_attribute_value(model, i, G_MENU_ATTRIBUTE_ICON, NULL);
-        if (serialized) {
-            g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
-            if (G_IS_THEMED_ICON(icon)) {
-                const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
-                if (names && names[0])
-                    dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
-            }
-        }
+        if (serialized)
+            export_icon(e->bar, item, serialized, gtk_widget_get_scale_factor(e->bar), &e->icons);
         if (sub) {
             dbusmenu_menuitem_property_set(item, "children-display", "submenu");
             append_model(e, item, sub, depth + 1, ns ? ns : prefix,
@@ -1002,6 +1000,10 @@ static gboolean rebuild(gpointer data)
     Export *e = data;
     e->idle = 0;
     disconnect_models(e);
+    e->icons = (IconLayout){
+        .cancel = g_cancellable_new(),
+        .theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))
+    };
     gpointer groups[] = {e->window, gtk_window_get_application(e->window)};
     for (guint i = 0; i < G_N_ELEMENTS(groups); i++) {
         if (!G_IS_ACTION_GROUP(groups[i])) continue;
@@ -1016,6 +1018,7 @@ static gboolean rebuild(gpointer data)
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
     e->complete = TRUE;
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
+    observe(e, G_OBJECT(e->icons.theme), "changed");
     if (model) append_model(e, root, model, 0, NULL, 0, &(SectionState){0});
     g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
     /* Start observing after construction to avoid scheduling our own rebuild. */
@@ -1327,6 +1330,8 @@ static void connected(GObject *source, GAsyncResult *result, gpointer data)
     e->retries = 0;
     e->bus = g_steal_pointer(&bus);
     e->server = dbusmenu_server_new(e->path);
+    g_signal_connect_swapped(e->bar, "direction-changed", G_CALLBACK(schedule), e);
+    g_signal_connect_swapped(e->bar, "notify::scale-factor", G_CALLBACK(schedule), e);
     g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
     rebuild(e);
     e->verify = g_idle_add(verify, e);
