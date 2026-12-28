@@ -477,7 +477,6 @@ static void test_bar_reuse(void)
     g_assert_true(g_signal_handler_is_connected(settings, handler));
     g_assert_null(shell->window);
     g_assert_null(shell->server);
-    g_assert_null(shell->pending_root);
     gtk_widget_destroy(first);
 
     GtkWidget *second = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -772,7 +771,12 @@ static void test_slow_bus_cancellation(void)
     GtkWidget *second = append_bar(box);
     g_assert_true(g_cancellable_is_cancelled(original));
     g_object_unref(original);
-    gtk_widget_destroy(second);
+    MenuShellData *shell = gtk_menu_shell_peek_menu_shell_data(GTK_MENU_SHELL(second));
+    g_assert_nonnull(shell->pending_root);
+    g_object_ref(second);
+    gtk_container_remove(GTK_CONTAINER(box), second);
+    g_assert_null(shell->pending_root);
+    g_object_unref(second);
     delay_session_bus = FALSE;
     complete_delayed_requests();
     assert_export(test_window, first);
