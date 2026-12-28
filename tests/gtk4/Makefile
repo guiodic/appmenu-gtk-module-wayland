@@ -6,7 +6,7 @@ build/immodules/libappmenu4.so: ../../src/gtk-4.0/probe.c ../../src/gtk-4.0/expo
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -shared -fPIC -I../../wayland/generated $(filter %.c,$^) -o $@ $(LDLIBS)
 
-build/demo: demo.c
+build/demo: demo.c pixels.h
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
 

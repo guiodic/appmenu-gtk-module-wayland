@@ -25,6 +25,7 @@ static GInputStream *test_icon_load(GLoadableIcon *icon, int size, char **type,
 #define g_loadable_icon_load test_icon_load
 #include "../../src/gtk-4.0/export.c"
 #undef g_loadable_icon_load
+#include "pixels.h"
 
 static void wait_for_idle(void)
 {
@@ -187,7 +188,7 @@ static void check_symbolic_icon(Export *e, GMenu *menu)
     g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
     const guint8 tinted[] = {255, 128, 0, 128};
     g_assert_true(gdk_pixbuf_get_has_alpha(result));
-    g_assert_cmpmem(gdk_pixbuf_read_pixels(result), 4, tinted, sizeof tinted);
+    assert_pixel_channels(result, 0, tinted, sizeof tinted);
 
     guint timer = e->icons.color_timer;
     g_assert_cmpuint(timer, !=, 0);
@@ -202,7 +203,7 @@ static void check_symbolic_icon(Export *e, GMenu *menu)
     g_assert_cmpuint(e->icons.color_timer, !=, timer);
     g_autoptr(GdkPixbuf) updated = symbolic_png(e);
     const guint8 blue[] = {0, 128, 255, 128};
-    g_assert_cmpmem(gdk_pixbuf_read_pixels(updated), 4, blue, sizeof blue);
+    assert_pixel_channels(updated, 0, blue, sizeof blue);
     gtk_widget_remove_css_class(bar, "extra");
     gtk_widget_remove_css_class(bar, "tinted");
     g_menu_remove(menu, 0);
@@ -267,7 +268,8 @@ static void check_icons(GtkWidget *bar, int scale)
     g_assert_cmpint(gdk_pixbuf_get_width(result), ==, 16 * scale);
     g_assert_cmpint(gdk_pixbuf_get_height(result), ==, 8 * scale);
     g_assert_true(gdk_pixbuf_get_has_alpha(result));
-    g_assert_cmpuint(gdk_pixbuf_read_pixels(result)[3], ==, 0x80);
+    const guint8 alpha = 0x80;
+    assert_pixel_channels(result, 3, &alpha, sizeof alpha);
     g_object_unref(item);
 }
 

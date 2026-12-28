@@ -1,5 +1,6 @@
 #include <gtk/gtk.h>
 #include <glib-unix.h>
+#include "pixels.h"
 
 static gboolean finish(gpointer data)
 {
@@ -254,7 +255,7 @@ int main(int argc, char **argv)
         g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
         g_assert_nonnull(image);
         const guint8 blue[] = {0x35, 0x84, 0xe4};
-        g_assert_cmpmem(gdk_pixbuf_read_pixels(image), 3, blue, sizeof blue);
+        assert_pixel_channels(image, 0, blue, sizeof blue);
         return 0;
     }
     gboolean smoke = g_str_equal(mode, "--smoke");
