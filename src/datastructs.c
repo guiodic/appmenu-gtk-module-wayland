@@ -378,12 +378,16 @@ static void connect_menu_mnemonic(GtkWidget *widget, gpointer user_data)
 		g_signal_connect(widget, "mnemonic-activate", G_CALLBACK(forward_menu_mnemonic), NULL);
 }
 
+static void schedule_fix(GtkWidget *widget);
+
 static void on_menu_item_inserted(GtkMenuShell *shell, GtkWidget *child, gint position, gpointer user_data)
 {
-	(void)shell;
 	(void)position;
 	(void)user_data;
-	connect_menu_mnemonic(child, NULL);
+	if (GTK_IS_MENU_BAR(shell))
+		connect_menu_mnemonic(child, NULL);
+	/* Allow libdbusmenu to cache the new item before inspecting its icon. */
+	schedule_fix(child);
 }
 
 static void fix_dbusmenu(GtkWidget *widget, gpointer user_data);
@@ -401,6 +405,10 @@ static void fix_dbusmenu(GtkWidget *widget, gpointer user_data)
 {
 	if (widget == NULL || gtk_widget_in_destruction(widget))
 		return;
+
+	if (GTK_IS_MENU_SHELL(widget) &&
+	    !g_signal_handler_find(widget, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_menu_item_inserted, NULL))
+		g_signal_connect_after(widget, "insert", G_CALLBACK(on_menu_item_inserted), NULL);
 
 	if (GTK_IS_MENU_ITEM(widget))
 	{
@@ -610,12 +618,7 @@ G_GNUC_INTERNAL void gtk_window_connect_menu_shell(GtkWindow *window, GtkMenuShe
 				fix_dbusmenu(GTK_WIDGET(menu_shell), NULL);
 				schedule_fix(GTK_WIDGET(menu_shell));
 				if (GTK_IS_MENU_BAR(menu_shell))
-				{
 					gtk_container_foreach(GTK_CONTAINER(menu_shell), connect_menu_mnemonic, NULL);
-					if (g_signal_handler_find(menu_shell, G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
-					                          on_menu_item_inserted, NULL) == 0)
-						g_signal_connect_after(menu_shell, "insert", G_CALLBACK(on_menu_item_inserted), NULL);
-				}
 
 				/* Keep the parsed model until the session bus is available. */
 				menu_shell_data->window = window;
