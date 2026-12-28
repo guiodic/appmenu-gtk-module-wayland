@@ -2,7 +2,8 @@ CFLAGS += -Wall -Wextra -Wno-unused-parameter $(shell pkg-config --cflags gtk4 d
 LDLIBS += $(shell pkg-config --libs gtk4 dbusmenu-glib-0.4 wayland-client)
 all: build/immodules/libappmenu4.so build/demo
 
-build/immodules/libappmenu4.so: ../../src/gtk-4.0/probe.c ../../src/gtk-4.0/export.c ../../wayland/generated/appmenu.c ../../src/gtk-4.0/export.h
+module_dir := ../../src/gtk-4.0
+build/immodules/libappmenu4.so: $(addprefix $(module_dir)/,probe.c export.c icons.c icons.h export.h) ../../wayland/generated/appmenu.c
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -shared -fPIC -I../../wayland/generated $(filter %.c,$^) -o $@ $(LDLIBS)
 

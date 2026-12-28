@@ -1,7 +1,7 @@
 pkg_check_modules(GTK4_DEPS REQUIRED IMPORTED_TARGET
     gtk4-wayland dbusmenu-glib-0.4 wayland-client)
 set(protocol_dir "${PROJECT_SOURCE_DIR}/wayland/generated")
-add_library(appmenu4 MODULE probe.c export.c "${protocol_dir}/appmenu.c")
+add_library(appmenu4 MODULE probe.c export.c icons.c "${protocol_dir}/appmenu.c")
 target_compile_features(appmenu4 PRIVATE c_std_11)
 target_include_directories(appmenu4 PRIVATE "${protocol_dir}")
 target_link_libraries(appmenu4 PRIVATE PkgConfig::GTK4_DEPS)

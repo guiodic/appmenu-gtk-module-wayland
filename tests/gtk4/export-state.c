@@ -23,8 +23,9 @@ static GInputStream *test_icon_load(GLoadableIcon *icon, int size, char **type,
 }
 
 #define g_loadable_icon_load test_icon_load
-#include "../../src/gtk-4.0/export.c"
+#include "../../src/gtk-4.0/icons.c"
 #undef g_loadable_icon_load
+#include "../../src/gtk-4.0/export.c"
 #include "pixels.h"
 
 static void wait_for_idle(void)

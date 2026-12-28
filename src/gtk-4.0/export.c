@@ -1,4 +1,5 @@
 #include "export.h"
+#include "icons.h"
 #include <gdk/wayland/gdkwayland.h>
 #include <libdbusmenu-glib/server.h>
 #include "appmenu.h"
@@ -12,19 +13,6 @@ typedef struct {
     guint watch, timer, attempts;
     gboolean ready;
 } Registrar;
-
-/* A single layout can contain many copies of an imported icon. Bound work
- * for the whole traversal, including all submenus, before starting tasks. */
-#define MAX_ICON_REQUESTS 128
-#define MAX_ICON_BYTES (1024 * 1024)
-#define MAX_LAYOUT_ICON_BYTES (8 * MAX_ICON_BYTES)
-
-typedef struct {
-    GCancellable *cancel;
-    GtkIconTheme *theme; /* Borrowed during layout construction. */
-    guint requests;
-    gsize embedded_bytes;
-} IconLayout;
 
 typedef struct {
     GtkWidget *bar;
@@ -881,155 +869,6 @@ typedef struct {
     gboolean separator;
     MenuRow *path;
 } SectionState;
-
-typedef struct {
-    GWeakRef item;
-    GIcon *source;
-    int pixels;
-    gboolean themed;
-} IconRequest;
-
-static void free_icon_request(gpointer data)
-{
-    IconRequest *request = data;
-    g_weak_ref_clear(&request->item);
-    g_object_unref(request->source);
-    g_free(request);
-}
-
-/* KDE replaces the current-color-scheme style when rendering themed SVGs.
- * A late raster update would overwrite those colors in the desktop menu. */
-static GInputStream *theme_svg_stream(GInputStream *stream, GCancellable *cancel)
-{
-    g_autoptr(GByteArray) svg = g_byte_array_new();
-    guint8 chunk[8192];
-    for (;;) {
-        gssize n = g_input_stream_read(stream, chunk, sizeof chunk, cancel, NULL);
-        if (n < 0 || svg->len + n > MAX_ICON_BYTES) return NULL;
-        if (!n) break;
-        g_byte_array_append(svg, chunk, n);
-    }
-    if (!svg->len || g_strstr_len((const char *)svg->data, svg->len, "current-color-scheme"))
-        return NULL;
-    g_autoptr(GBytes) bytes = g_byte_array_free_to_bytes(g_steal_pointer(&svg));
-    return g_memory_input_stream_new_from_bytes(bytes);
-}
-
-static GBytes *load_png(IconRequest *request, GCancellable *cancel)
-{
-    if (G_IS_FILE_ICON(request->source)) {
-        GFile *file = g_file_icon_get_file(G_FILE_ICON(request->source));
-        if (!g_file_has_uri_scheme(file, "resource")) {
-            g_autofree char *path = g_file_get_path(file);
-            if (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NULL;
-        }
-    }
-    int pixels = request->pixels;
-    g_autoptr(GInputStream) stream = g_loadable_icon_load(
-        G_LOADABLE_ICON(request->source), pixels, NULL, cancel, NULL);
-    if (!stream) return NULL;
-    if (request->themed) {
-        g_autofree char *name = g_file_get_basename(g_file_icon_get_file(G_FILE_ICON(request->source)));
-        if (name && g_str_has_suffix(name, ".svg")) {
-            GInputStream *svg = theme_svg_stream(stream, cancel);
-            if (!svg) return NULL;
-            g_object_unref(stream);
-            stream = svg;
-        }
-    }
-    g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_stream_at_scale(
-        stream, pixels, pixels, TRUE, cancel, NULL);
-    if (!image || g_cancellable_is_cancelled(cancel)) return NULL;
-    char *png = NULL;
-    gsize length;
-    if (!gdk_pixbuf_save_to_buffer(image, &png, &length, "png", NULL, NULL)) return NULL;
-    return g_bytes_new_take(png, length);
-}
-
-static void load_icon(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
-{
-    if (g_task_return_error_if_cancelled(task)) return;
-    g_task_return_pointer(task, load_png(data, cancel), (GDestroyNotify)g_bytes_unref);
-}
-
-static void icon_ready(GObject *source, GAsyncResult *result, gpointer data)
-{
-    GTask *task = G_TASK(result);
-    g_autoptr(GBytes) png = g_task_propagate_pointer(task, NULL);
-    if (!png) return;
-    IconRequest *request = g_task_get_task_data(task);
-    g_autoptr(GObject) item = g_weak_ref_get(&request->item);
-    if (item) {
-        dbusmenu_menuitem_property_set_variant(DBUSMENU_MENUITEM(item), "icon-data",
-            g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, png, TRUE));
-        dbusmenu_menuitem_property_set_bool(DBUSMENU_MENUITEM(item), "icon-visible", TRUE);
-    }
-}
-
-static void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
-                        int scale, IconLayout *layout)
-{
-    /* Allow space for the GIcon variant wrapper. Check the exact payload below. */
-    if (g_variant_get_size(serialized) > MAX_ICON_BYTES + 64) return;
-    g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
-    const int size = 16;
-    gboolean themed = G_IS_THEMED_ICON(icon);
-
-    const char *const *names = G_IS_THEMED_ICON(icon)
-        ? g_themed_icon_get_names(G_THEMED_ICON(icon)) : NULL;
-    if (names && names[0]) {
-        dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
-        dbusmenu_menuitem_property_set_bool(item, "icon-visible", TRUE);
-        /* GTK may fall back to regular artwork for a symbolic request. */
-        if (g_str_has_suffix(names[0], "-symbolic") ||
-            g_str_has_suffix(names[0], "-symbolic-rtl") ||
-            g_str_has_suffix(names[0], "-symbolic-ltr")) return;
-    }
-    if (layout->requests >= MAX_ICON_REQUESTS) return;
-    if (names && names[0]) {
-        GtkIconTheme *theme = layout->theme;
-        GtkTextDirection direction = gtk_widget_get_direction(bar);
-        /* Avoid requesting GTK's placeholder from incomplete themes. */
-        const char *suffix = direction == GTK_TEXT_DIR_RTL ? "-rtl" : "-ltr";
-        for (; *names; names++) {
-            if (gtk_icon_theme_has_icon(theme, *names)) break;
-            g_autofree char *variant = g_strconcat(*names, suffix, NULL);
-            if (gtk_icon_theme_has_icon(theme, variant)) break;
-        }
-        if (!*names) return;
-        g_autoptr(GtkIconPaintable) paintable = gtk_icon_theme_lookup_by_gicon(
-            theme, icon, size, scale, direction, 0);
-        /* A late PNG can replace the desktop's themed icon. Only the
-         * menu consumer knows the palette for a symbolic mask. */
-        if (gtk_icon_paintable_is_symbolic(paintable)) return;
-        g_autoptr(GFile) file = gtk_icon_paintable_get_file(paintable);
-        if (!file) return;
-        g_clear_object(&icon);
-        icon = g_file_icon_new(file);
-    } else if (G_IS_FILE_ICON(icon)) {
-        /* A menu model can be imported. Never open a path supplied by it. */
-        GFile *resource = g_file_icon_get_file(G_FILE_ICON(icon));
-        if (!g_file_has_uri_scheme(resource, "resource")) return;
-    } else if (G_IS_BYTES_ICON(icon)) {
-        gsize bytes = g_bytes_get_size(g_bytes_icon_get_bytes(G_BYTES_ICON(icon)));
-        if (bytes > MAX_ICON_BYTES || bytes > MAX_LAYOUT_ICON_BYTES - layout->embedded_bytes)
-            return;
-        layout->embedded_bytes += bytes;
-    } else {
-        return;
-    }
-
-    layout->requests++;
-    IconRequest *request = g_new0(IconRequest, 1);
-    g_weak_ref_init(&request->item, item);
-    request->source = g_steal_pointer(&icon);
-    request->pixels = size * scale;
-    request->themed = themed;
-    g_autoptr(GTask) task = g_task_new(NULL, layout->cancel, icon_ready, NULL);
-    g_task_set_task_data(task, request, free_icon_request);
-    g_task_set_priority(task, G_PRIORITY_LOW);
-    g_task_run_in_thread(task, load_icon);
-}
 
 static void append_model(Export *e, DbusmenuMenuitem *parent, GMenuModel *model,
                          guint depth, const char *prefix, int parent_id,
