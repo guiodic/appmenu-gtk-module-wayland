@@ -91,7 +91,9 @@ theme’s colors. The test also covers directional variants and themed SVGs
 using KDE’s `current-color-scheme` style. The loader skips themed SVGs
 larger than 1 MiB and retains their name.
 
-Each layout queues at most 128 icon loads across all submenus. Embedded
+Each layout accepts up to 128 icon requests across all submenus.
+Equal icons share a single PNG conversion within that layout. Each occurrence
+still counts toward the limits. A rebuild starts with a fresh set of requests. Embedded
 images are limited to 1 MiB each and 8 MiB in total. Over-budget entries
 keep their commands and any theme names.
 PNG loading runs asynchronously. Replacing the layout or closing the window

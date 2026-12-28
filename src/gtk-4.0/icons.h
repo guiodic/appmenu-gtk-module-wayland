@@ -12,6 +12,7 @@
 typedef struct {
     GCancellable *cancel;
     GtkIconTheme *theme; /* Borrowed during layout construction. */
+    GHashTable *pending; /* Shared icon destinations during one traversal. */
     guint requests;
     gsize embedded_bytes;
 } IconLayout;

@@ -1,16 +1,22 @@
 #include "icons.h"
 
 typedef struct {
-    GWeakRef item;
+    GPtrArray *items;
     GIcon *source;
     int pixels;
     gboolean themed;
 } IconRequest;
 
+static void free_destination(gpointer data)
+{
+    g_weak_ref_clear(data);
+    g_free(data);
+}
+
 static void free_icon_request(gpointer data)
 {
     IconRequest *request = data;
-    g_weak_ref_clear(&request->item);
+    g_ptr_array_unref(request->items);
     g_object_unref(request->source);
     g_free(request);
 }
@@ -79,10 +85,12 @@ static void icon_ready(GObject *source, GAsyncResult *result, gpointer data)
     g_autoptr(GBytes) png = g_task_propagate_pointer(task, NULL);
     if (!png) return;
     IconRequest *request = g_task_get_task_data(task);
-    g_autoptr(GObject) item = g_weak_ref_get(&request->item);
-    if (item) {
-        dbusmenu_menuitem_property_set_variant(DBUSMENU_MENUITEM(item), "icon-data",
-            g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, png, TRUE));
+    g_autoptr(GVariant) data_png = g_variant_ref_sink(
+        g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, png, TRUE));
+    for (guint i = 0; i < request->items->len; i++) {
+        g_autoptr(GObject) item = g_weak_ref_get(request->items->pdata[i]);
+        if (!item) continue;
+        dbusmenu_menuitem_property_set_variant(DBUSMENU_MENUITEM(item), "icon-data", data_png);
         if (!request->themed)
             dbusmenu_menuitem_property_set_bool(DBUSMENU_MENUITEM(item), "icon-visible", TRUE);
     }
@@ -135,11 +143,10 @@ void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
     g_autoptr(GIcon) icon = g_icon_deserialize(serialized);
     gboolean themed = G_IS_THEMED_ICON(icon);
     if (!themed && layout->requests >= MAX_ICON_REQUESTS) return;
+    g_autoptr(GIcon) resolved = NULL;
     if (themed) {
-        GIcon *resolved = resolve_theme_icon(layout, item, icon, gtk_widget_get_direction(bar), scale);
+        resolved = resolve_theme_icon(layout, item, icon, gtk_widget_get_direction(bar), scale);
         if (!resolved) return;
-        g_object_unref(icon);
-        icon = resolved;
     } else if (G_IS_FILE_ICON(icon)) {
         /* A menu model can be imported. Never open a path supplied by it. */
         GFile *resource = g_file_icon_get_file(G_FILE_ICON(icon));
@@ -154,9 +161,23 @@ void export_icon(GtkWidget *bar, DbusmenuMenuitem *item, GVariant *serialized,
     }
 
     layout->requests++;
+    /* Keep the per-item budgets above. Only share the decoding work. */
+    if (!layout->pending)
+        layout->pending = g_hash_table_new_full(g_icon_hash, (GEqualFunc)g_icon_equal,
+            g_object_unref, (GDestroyNotify)g_ptr_array_unref);
+    GPtrArray *items = g_hash_table_lookup(layout->pending, icon);
+    GWeakRef *dest = g_new(GWeakRef, 1);
+    g_weak_ref_init(dest, item);
+    if (items) {
+        g_ptr_array_add(items, dest);
+        return;
+    }
+    items = g_ptr_array_new_with_free_func(free_destination);
+    g_ptr_array_add(items, dest);
+    g_hash_table_insert(layout->pending, g_object_ref(icon), items);
     IconRequest *request = g_new0(IconRequest, 1);
-    g_weak_ref_init(&request->item, item);
-    request->source = g_steal_pointer(&icon);
+    request->items = g_ptr_array_ref(items);
+    request->source = g_object_ref(resolved ? resolved : icon);
     request->pixels = MENU_ICON_SIZE * scale;
     request->themed = themed;
     g_autoptr(GTask) task = g_task_new(NULL, layout->cancel, icon_ready, NULL);

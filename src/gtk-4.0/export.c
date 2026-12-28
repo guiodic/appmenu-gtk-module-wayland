@@ -661,6 +661,14 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, MenuRow **path,
     GAction *action = NULL;
     if (name) {
         gpointer group = action_group(e, name);
+        /* Ordinary commands already follow GTK's probe rows. Lazy menus
+         * also need the underlying action, even when it is missing. */
+        if (G_IS_ACTION_GROUP(group)) {
+            g_autofree char *added = g_strconcat("action-added::", name + 4, NULL);
+            g_autofree char *removed = g_strconcat("action-removed::", name + 4, NULL);
+            observe(e, group, added);
+            observe(e, group, removed);
+        }
         if (G_IS_ACTION_MAP(group))
             action = g_action_map_lookup_action(group, name + 4);
         const GVariantType *type = action ? g_action_get_state_type(action) : NULL;
@@ -901,12 +909,6 @@ static gboolean rebuild(gpointer data)
         .cancel = g_cancellable_new(),
         .theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))
     };
-    gpointer groups[] = {e->window, gtk_window_get_application(e->window)};
-    for (guint i = 0; i < G_N_ELEMENTS(groups); i++) {
-        if (!G_IS_ACTION_GROUP(groups[i])) continue;
-        observe(e, groups[i], "action-added");
-        observe(e, groups[i], "action-removed");
-    }
     GMenuModel *model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(e->bar));
     g_ptr_array_set_size(e->edits, 0);
     g_ptr_array_set_size(e->edit_filters, 0);
@@ -917,6 +919,7 @@ static gboolean rebuild(gpointer data)
     DbusmenuMenuitem *root = dbusmenu_menuitem_new();
     observe(e, G_OBJECT(e->icons.theme), "changed");
     if (model) append_model(e, root, model, 0, NULL, 0, &(SectionState){0});
+    g_clear_pointer(&e->icons.pending, g_hash_table_unref);
     g_signal_connect_object(root, "event", G_CALLBACK(submenu_event), e->pending, 0);
     /* Start observing after construction to avoid scheduling our own rebuild. */
     if (e->probe_rows) {
