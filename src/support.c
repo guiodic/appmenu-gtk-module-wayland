@@ -218,6 +218,18 @@ G_GNUC_INTERNAL const gchar *appmenu_bus_name(void)
 	return session_bus != NULL ? g_dbus_connection_get_unique_name(session_bus) : NULL;
 }
 
+static void clear_name_watchers(void);
+
+/* A vanished notification is not repeated for names already absent. */
+static void on_bus_closed(GDBusConnection *connection, gboolean remote_peer_vanished,
+                          GError *error, gpointer unused)
+{
+	if (connection != session_bus)
+		return;
+	clear_name_watchers();
+	schedule_watcher_retry();
+}
+
 static void clear_name_watchers(void)
 {
 	for (guint i = 0; i < G_N_ELEMENTS(WATCHED_NAMES); i++)
@@ -227,6 +239,7 @@ static void clear_name_watchers(void)
 		watcher_ids[i] = 0;
 		bus_name_present[i] = false;
 	}
+	g_signal_handlers_disconnect_by_func(session_bus, on_bus_closed, NULL);
 	g_clear_object(&session_bus);
 	appmenu_bus_changed();
 	gtk_module_notify_menu_state();
@@ -245,12 +258,6 @@ static void on_name_appeared(GDBusConnection *connection, const char *name, cons
 
 static void on_name_vanished(GDBusConnection *connection, const char *name, gpointer user_data)
 {
-	if (connection == NULL || g_dbus_connection_is_closed(connection))
-	{
-		clear_name_watchers();
-		schedule_watcher_retry();
-		return;
-	}
 	g_debug("Name %s does not exist on the session bus", name);
 
 	int index = GPOINTER_TO_INT(user_data);
@@ -281,6 +288,9 @@ static void watcher_bus_ready(GObject *source, GAsyncResult *result, gpointer un
 	GError *error = NULL;
 	GDBusConnection *connection = g_bus_get_finish(result, &error);
 	watcher_request_pending = false;
+	/* Skip cached closed connections, then recheck in case closure raced the hookup. */
+	if (connection != NULL && !g_dbus_connection_is_closed(connection))
+		g_signal_connect(connection, "closed", G_CALLBACK(on_bus_closed), NULL);
 	if (connection == NULL || g_dbus_connection_is_closed(connection))
 	{
 		g_debug("Unable to connect appmenu name watchers: %s",

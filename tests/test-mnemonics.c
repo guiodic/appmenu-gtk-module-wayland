@@ -758,6 +758,44 @@ static void test_menu_publication(void)
     drain();
 }
 
+static void test_closed_session_bus(void)
+{
+    /* Other GTK tests can retain GIO's cached connection. */
+    if (!g_test_subprocess()) {
+        g_test_trap_subprocess(NULL, 10 * G_TIME_SPAN_SECOND, 0);
+        g_test_trap_assert_passed();
+        return;
+    }
+    /* With every name already absent, no further vanished callback is due. */
+    drain();
+    for (guint i = 0; i < G_N_ELEMENTS(WATCHED_NAMES); i++)
+        g_assert_false(bus_name_present[i]);
+    assert_export(window, bar);
+    guint before = bus_requests;
+    g_assert_true(g_dbus_connection_close_sync(bus, NULL, NULL));
+    drain();
+    g_assert_null(session_bus);
+    g_assert_cmpuint(watcher_retry_id, !=, 0);
+    assert_export(window, NULL);
+
+    /* GIO may still return the closed singleton while the host holds it. */
+    delay_session_bus = TRUE;
+    g_source_set_ready_time(g_main_context_find_source_by_id(NULL, watcher_retry_id), 0);
+    drain();
+    delay_session_bus = FALSE;
+    complete_delayed_requests();
+    g_assert_null(session_bus);
+    g_assert_cmpuint(watcher_retry_id, !=, 0);
+    g_clear_object(&bus);
+    g_source_set_ready_time(g_main_context_find_source_by_id(NULL, watcher_retry_id), 0);
+    drain();
+    g_assert_nonnull(session_bus);
+    g_assert_false(g_dbus_connection_is_closed(session_bus));
+    g_assert_cmpuint(bus_requests, ==, before + 2);
+    bus = g_object_ref(session_bus);
+    assert_export(window, bar);
+}
+
 static void test_shared_bus_lookup(void)
 {
     ensure_test_hooks();
@@ -1038,6 +1076,7 @@ int main(int argc, char **argv)
     g_test_add_func("/appmenu/shared-bus-lookup", test_shared_bus_lookup);
     g_test_add_func("/appmenu/application-menubar", test_application_menubar);
     g_test_add_func("/appmenu/native-menu-path-release", test_native_menu_path_release);
+    g_test_add_func("/appmenu/closed-session-bus", test_closed_session_bus);
     int result = g_test_run();
     gtk_widget_destroy(window);
     g_object_unref(bus);
