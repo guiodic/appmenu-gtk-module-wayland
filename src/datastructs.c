@@ -122,7 +122,7 @@ G_GNUC_INTERNAL GtkWindow *menu_shell_data_get_window(MenuShellData *source)
 
 G_GNUC_INTERNAL MenuShellData *gtk_menu_shell_peek_menu_shell_data(GtkMenuShell *menu_shell)
 {
-	if (menu_shell == NULL || !GTK_IS_MENU_SHELL(menu_shell))
+	if (!GTK_IS_MENU_SHELL(menu_shell))
 		return NULL;
 
 	return g_object_get_qdata(G_OBJECT(menu_shell), appmenu_gtk_wayland_menu_shell_data_quark());
@@ -132,7 +132,7 @@ G_GNUC_INTERNAL MenuShellData *gtk_menu_shell_get_menu_shell_data(GtkMenuShell *
 {
 	MenuShellData *menu_shell_data;
 
-	if (menu_shell == NULL || !GTK_IS_MENU_SHELL(menu_shell))
+	if (!GTK_IS_MENU_SHELL(menu_shell))
 		return NULL;
 
 	menu_shell_data = g_object_get_qdata(G_OBJECT(menu_shell), appmenu_gtk_wayland_menu_shell_data_quark());
@@ -152,7 +152,7 @@ G_GNUC_INTERNAL MenuShellData *gtk_menu_shell_get_menu_shell_data(GtkMenuShell *
 
 G_GNUC_INTERNAL WindowData *gtk_window_peek_window_data(GtkWindow *window)
 {
-	if (window == NULL || !GTK_IS_WINDOW(window))
+	if (!GTK_IS_WINDOW(window))
 		return NULL;
 
 	return g_object_get_qdata(G_OBJECT(window), appmenu_gtk_wayland_window_data_quark());
@@ -163,7 +163,7 @@ G_GNUC_INTERNAL WindowData *gtk_window_get_window_data(GtkWindow *window)
 	WindowData *window_data = NULL;
 	GdkDisplay *display;
 
-	if (window == NULL || !GTK_IS_WINDOW(window))
+	if (!GTK_IS_WINDOW(window))
 		return NULL;
 
 	g_debug("gtk_window_get_window_data: GTK_IS_WINDOW");
@@ -181,9 +181,7 @@ G_GNUC_INTERNAL WindowData *gtk_window_get_window_data(GtkWindow *window)
 	}
 #endif
 #if (defined(GDK_WINDOWING_X11))
-#if GTK_MAJOR_VERSION == 3
 	if (GDK_IS_X11_DISPLAY(display))
-#endif
 	{
 		window_data = gtk_x11_window_get_window_data(window);
 	}
@@ -307,10 +305,10 @@ G_GNUC_INTERNAL void gtk_window_disconnect_menu_shell(GtkWindow *window, GtkMenu
 	WindowData *window_data;
 	MenuShellData *menu_shell_data;
 
-	if (window == NULL || !GTK_IS_WINDOW(window))
+	if (!GTK_IS_WINDOW(window))
 		return;
 
-	if (menu_shell == NULL || !GTK_IS_MENU_SHELL(menu_shell))
+	if (!GTK_IS_MENU_SHELL(menu_shell))
 		return;
 
 	menu_shell_data = gtk_menu_shell_peek_menu_shell_data(menu_shell);
@@ -496,90 +494,56 @@ static void fix_dbusmenu_checkbox(GtkMenuItem *menu_item, DbusmenuMenuitem *item
 	}
 }
 
-static GdkPixbuf *resolve_pixbuf_for_icon(GtkWidget *widget, GIcon *icon, gboolean *new_pixbuf)
+/* Return an owned reference for both embedded and theme-loaded pixbufs. */
+static GdkPixbuf *resolve_pixbuf_for_icon(GtkWidget *widget, GIcon *icon)
 {
-	GdkPixbuf *pixbuf = NULL;
-	*new_pixbuf = FALSE;
+	if (GDK_IS_PIXBUF(icon))
+		return g_object_ref(GDK_PIXBUF(icon));
 
-	if (GDK_IS_PIXBUF(icon)) {
-		pixbuf = GDK_PIXBUF(icon);
-	} else {
-		GError *error = NULL;
-		gint width = 16, height = 16;
-		gtk_icon_size_lookup(GTK_ICON_SIZE_MENU, &width, &height);
-		GdkScreen *screen = gtk_widget_get_screen(widget);
-		GtkIconTheme *icon_theme = screen ? gtk_icon_theme_get_for_screen(screen) : gtk_icon_theme_get_default();
-		G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-		GtkIconInfo *icon_info = gtk_icon_theme_lookup_by_gicon(icon_theme, icon, width, GTK_ICON_LOOKUP_FORCE_SIZE);
-		if (icon_info) {
-			pixbuf = gtk_icon_info_load_icon(icon_info, &error);
-			g_object_unref(icon_info);
-		}
-		G_GNUC_END_IGNORE_DEPRECATIONS
+	gint width = 16;
+	gtk_icon_size_lookup(GTK_ICON_SIZE_MENU, &width, NULL);
+	GdkScreen *screen = gtk_widget_get_screen(widget);
+	GtkIconTheme *theme = screen ? gtk_icon_theme_get_for_screen(screen) : gtk_icon_theme_get_default();
+	g_autoptr(GtkIconInfo) info = gtk_icon_theme_lookup_by_gicon(theme, icon, width, GTK_ICON_LOOKUP_FORCE_SIZE);
+	if (info == NULL)
+		return NULL;
 
-		if (error) {
-			g_debug("APPMENU-GTK-WAYLAND: failed to load icon: %s", error->message);
-			g_error_free(error);
-		}
-		*new_pixbuf = (pixbuf != NULL);
-	}
-
+	g_autoptr(GError) error = NULL;
+	GdkPixbuf *pixbuf = gtk_icon_info_load_icon(info, &error);
+	if (error != NULL)
+		g_debug("APPMENU-GTK-WAYLAND: failed to load icon: %s", error->message);
 	return pixbuf;
 }
 
 static void fix_dbusmenu_icon(GtkMenuItem *menu_item, DbusmenuMenuitem *item)
 {
-	const gchar *existing_name = dbusmenu_menuitem_property_get(item, "icon-name");
-	GVariant *existing_data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
+	const gchar *name = dbusmenu_menuitem_property_get(item, "icon-name");
+	if ((name != NULL && *name != '\0') || dbusmenu_menuitem_property_get_variant(item, "icon-data") != NULL)
+		return;
 
-	/* Only set the icon if it's not already set or is empty */
-	if ((existing_name == NULL || existing_name[0] == '\0') &&
-		existing_data == NULL)
+	g_autoptr(GIcon) icon = gtk_menu_item_get_icon(menu_item);
+	if (icon == NULL)
+		return;
+
+	if (G_IS_THEMED_ICON(icon))
 	{
-		GtkWidget* widget = GTK_WIDGET(menu_item);
-		/* gtk_menu_item_get_icon returns a new reference (strongly reffed)
-			* to ensure the icon remains valid during processing.
-			*/
-		GIcon *icon = gtk_menu_item_get_icon(menu_item);
-		if (icon != NULL)
+		const gchar *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
+		if (names == NULL || names[0] == NULL)
+			return;
+		dbusmenu_menuitem_property_set(item, "icon-name", names[0]);
+	}
+	else
+	{
+		g_autoptr(GdkPixbuf) pixbuf = resolve_pixbuf_for_icon(GTK_WIDGET(menu_item), icon);
+		if (pixbuf == NULL)
+			return;
+		if (!dbusmenu_menuitem_property_set_image(item, "icon-data", pixbuf))
 		{
-			if (G_IS_THEMED_ICON(icon))
-			{
-				const gchar *const *names =
-					g_themed_icon_get_names(G_THEMED_ICON(icon));
-				if (names != NULL && names[0] != NULL)
-				{
-					g_debug("APPMENU-GTK-WAYLAND: fixing icon-name: %s for %p",
-							names[0], widget);
-					dbusmenu_menuitem_property_set(item,
-													"icon-name",
-													names[0]);
-					dbusmenu_menuitem_property_set_bool(item, "icon-visible", TRUE);
-				}
-			}
-			else
-			{
-				GdkPixbuf *pixbuf = NULL;
-				gboolean new_pixbuf = FALSE;
-
-				pixbuf = resolve_pixbuf_for_icon(widget, icon, &new_pixbuf);
-
-				if (pixbuf)
-				{
-					g_debug("APPMENU-GTK-WAYLAND: fixing icon-data for %p (new_pixbuf: %d)", widget, new_pixbuf);
-					if (dbusmenu_menuitem_property_set_image(item, "icon-data", pixbuf))
-						dbusmenu_menuitem_property_set_bool(item, "icon-visible", TRUE);
-					else
-						g_debug("APPMENU-GTK-WAYLAND: failed to serialize icon-data for %p",
-								widget);
-					if (new_pixbuf) {
-						g_object_unref(pixbuf);
-					}
-				}
-			}
-			g_object_unref(icon);
+			g_debug("APPMENU-GTK-WAYLAND: failed to serialize icon-data for %p", menu_item);
+			return;
 		}
 	}
+	dbusmenu_menuitem_property_set_bool(item, "icon-visible", TRUE);
 }
 
 static gboolean fix_idle(gpointer data)
@@ -605,10 +569,10 @@ G_GNUC_INTERNAL void gtk_window_connect_menu_shell(GtkWindow *window, GtkMenuShe
 	g_debug("============== gtk_window_connect_menu_shell");
 	MenuShellData *menu_shell_data;
 
-	if (window == NULL || !GTK_IS_WINDOW(window))
+	if (!GTK_IS_WINDOW(window))
 		return;
 
-	if (menu_shell == NULL || !GTK_IS_MENU_SHELL(menu_shell))
+	if (!GTK_IS_MENU_SHELL(menu_shell))
 		return;
 
 	menu_shell_data = gtk_menu_shell_get_menu_shell_data(menu_shell);

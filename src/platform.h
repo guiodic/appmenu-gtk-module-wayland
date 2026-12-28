@@ -29,10 +29,8 @@
 #include <gdk/gdkx.h>
 #include <gtk/gtk.h>
 
-#if GTK_MAJOR_VERSION >= 3
 #ifdef GDK_WINDOWING_WAYLAND
 #include <gdk/gdkwayland.h>
-#endif
 #endif
 
 #include "datastructs.h"
