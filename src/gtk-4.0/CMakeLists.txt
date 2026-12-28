@@ -20,17 +20,17 @@ if(BUILD_TESTS)
     find_program(GTK4_DBUS_RUN_SESSION dbus-run-session REQUIRED)
     add_test(NAME gtk4-dbus COMMAND "${GTK4_DBUS_RUN_SESSION}" -- sh
         "${test_dir}/check.sh" "${CMAKE_CURRENT_BINARY_DIR}" $<TARGET_FILE:appmenu4-demo>)
-    set_tests_properties(gtk4-dbus PROPERTIES TIMEOUT 20)
 
     add_executable(appmenu4-lifecycle "${test_dir}/lifecycle.c")
     target_link_libraries(appmenu4-lifecycle PRIVATE PkgConfig::GTK4_DEPS)
+    add_dependencies(appmenu4-lifecycle appmenu-schemas)
     set(lifecycle_command "${GTK4_DBUS_RUN_SESSION}" --
         "${CMAKE_COMMAND}" -E env "GTK_PATH=${CMAKE_CURRENT_BINARY_DIR}"
-        APPMENU4_HIDE=1 APPMENU4_DISABLE=0 G_DEBUG=fatal-criticals
+        --unset=APPMENU4_HIDE APPMENU4_DISABLE=0 G_DEBUG=fatal-criticals
         $<TARGET_FILE:appmenu4-lifecycle>)
     add_test(NAME gtk4-lifecycle COMMAND ${lifecycle_command})
     add_test(NAME gtk4-hiding COMMAND ${lifecycle_command} --hiding)
-    set_tests_properties(gtk4-lifecycle gtk4-hiding PROPERTIES TIMEOUT 20)
+    add_test(NAME gtk4-blacklist COMMAND ${lifecycle_command} --blacklist)
     set_tests_properties(gtk4-hiding PROPERTIES SKIP_RETURN_CODE 77)
 
     pkg_check_modules(GTK4_GIO REQUIRED IMPORTED_TARGET gio-2.0)
@@ -45,5 +45,6 @@ if(BUILD_TESTS)
     add_test(NAME gtk4-export-state COMMAND "${GTK4_DBUS_RUN_SESSION}" --
         "${CMAKE_COMMAND}" -E env APPMENU4_DISABLE=1 APPMENU4_HIDE=0 G_DEBUG=fatal-criticals
         $<TARGET_FILE:appmenu4-export-state>)
-    set_tests_properties(gtk4-export-state PROPERTIES TIMEOUT 20)
+    set_tests_properties(gtk4-dbus gtk4-lifecycle gtk4-hiding gtk4-blacklist gtk4-export-state PROPERTIES
+        TIMEOUT 20 ENVIRONMENT "GSETTINGS_SCHEMA_DIR=${SCHEMA_BUILD_DIR};GSETTINGS_BACKEND=memory")
 endif()

@@ -3,7 +3,16 @@
 Use the [build options](../README.md#for-distributions) to select modules.
 The GTK3 and GTK4 modules can be packaged separately.
 
+Each module installs its own GSettings schema. Include the corresponding
+XML file in each package and run the distribution's GLib schema trigger
+after installation and removal. CMake compiles schemas for direct installs
+and skips compilation under `DESTDIR`. Cross builds need a host
+`glib-compile-schemas` executable.
+
 ## GTK4 installation
+
+GTK4 uses `org.appmenu.gtk4-module.wayland`. Without the schema, no programs
+are excluded and automatic hiding remains enabled by default.
 
 CMake installs `libappmenu4.so` under
 `<libdir>/gtk-4.0/<gtk_binary_version>/immodules/`. For a custom prefix,
@@ -29,11 +38,6 @@ other locations. When reusing an existing build directory configured for
 `cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DPROFILE_INSTALL_DIR=/etc/profile.d`
 to replace cached destinations.
 Alternatively, configure a fresh build directory to use the new defaults.
-
-Direct installation with CMake or Meson compiles the installed schemas. For packaging, use
-`DESTDIR=/path/to/staging cmake --install build`; the package must run
-`glib-compile-schemas` on the destination schema directory through its usual
-package trigger. Cross builds need a host `glib-compile-schemas` executable.
 
 On upgrade, package managers should remove the former Wayland package's old
 service and schema files. Do not delete files belonging to an installed X11
@@ -76,7 +80,7 @@ before relying on automatic selection. Log out and back in after installation.
 
 ### GSettings
 
-The Wayland module uses schema ID `org.appmenu.gtk-module.wayland` and
+The GTK3 module uses schema ID `org.appmenu.gtk-module.wayland` and
 settings path `/org/appmenu/gtk-module/wayland/`, separate from the X11
 module. Settings previously stored under `/org/appmenu/gtk-module/` are
 not migrated automatically.

@@ -719,12 +719,41 @@ static gboolean mnemonic(GtkEventControllerKey *keys, guint key, guint code,
     return TRUE;
 }
 
+/* Read the process exclusion once, when the first Wayland bar maps.
+ * Uninstalled builds can run without the schema. */
+static GSettings *settings;
+
+static gboolean excluded(void)
+{
+    static gboolean checked, blocked;
+    if (checked) return blocked;
+    checked = TRUE;
+    GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+    if (!source) return FALSE;
+    g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(
+        source, "org.appmenu.gtk4-module.wayland", TRUE);
+    if (!schema) return FALSE;
+
+    settings = g_settings_new_full(schema, NULL, NULL);
+    const char *name = g_get_prgname();
+    g_auto(GStrv) list = g_settings_get_strv(settings, "blacklist");
+    blocked = name && g_strv_contains((const char *const *)list, name);
+    return blocked;
+}
+
+static gboolean auto_hide(void)
+{
+    const char *override = g_getenv("APPMENU4_HIDE");
+    if (override) return !g_str_equal(override, "0");
+    return !settings || !g_settings_get_boolean(settings, "always-show-inner-menu");
+}
+
 static void visibility(Export *e)
 {
     /* Hiding a stack page itself would select a different page. */
     gboolean hide = e->menu && registrar_is_ready(e->registrar) && e->complete &&
                     !GTK_IS_STACK(gtk_widget_get_parent(e->bar)) &&
-                    g_strcmp0(g_getenv("APPMENU4_HIDE"), "0") != 0;
+                    auto_hide();
     if (hide != e->hidden) {
         e->hidden = hide;
         e->last_key = 0;
@@ -803,7 +832,7 @@ static void removed(void *data, struct wl_registry *registry, uint32_t id)
 
 static const struct wl_registry_listener listener = {announced, removed};
 
-static void registrar_changed(GCancellable *token)
+static void visibility_changed(GCancellable *token)
 {
     Export *e = g_object_get_data(G_OBJECT(token), KEY);
     if (e) visibility(e);
@@ -842,7 +871,7 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
     GdkDisplay *display = gtk_widget_get_display(e->bar);
     e->registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
     wl_registry_add_listener(e->registry, &listener, e);
-    e->registrar = registrar_watch(e->bus, e->pending, registrar_changed);
+    e->registrar = registrar_watch(e->bus, e->pending, visibility_changed);
 }
 
 static gboolean verify(gpointer data)
@@ -973,7 +1002,7 @@ static void root_changed(Export *e)
 void export_bar(GtkWindow *window, GtkWidget *bar)
 {
     static guint serial;
-    if (!GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(bar))) return;
+    if (!GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(bar)) || excluded()) return;
     Export *current = g_object_get_data(G_OBJECT(window), KEY);
     if (current) {
         /* The application may have shown the bar again. Its next unmap
@@ -984,6 +1013,9 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     Export *e = g_new0(Export, 1);
     e->pending = g_cancellable_new();
     g_object_set_data(G_OBJECT(e->pending), KEY, e);
+    if (settings && !g_getenv("APPMENU4_HIDE"))
+        g_signal_connect_object(settings, "changed::always-show-inner-menu",
+                                G_CALLBACK(visibility_changed), e->pending, G_CONNECT_SWAPPED);
     e->bar = bar;
     e->window = window;
     e->path = g_strdup_printf("/org/appmenu/gtk4/window%u", ++serial);
