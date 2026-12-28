@@ -585,57 +585,36 @@ static void schedule_fix(GtkWidget *widget)
 
 G_GNUC_INTERNAL void gtk_window_connect_menu_shell(GtkWindow *window, GtkMenuShell *menu_shell)
 {
-	g_debug("============== gtk_window_connect_menu_shell");
-	MenuShellData *menu_shell_data;
-
 	if (!GTK_IS_WINDOW(window))
 		return;
 
-	if (!GTK_IS_MENU_SHELL(menu_shell))
+	MenuShellData *shell = gtk_menu_shell_get_menu_shell_data(menu_shell);
+	if (shell == NULL || shell->window == window)
 		return;
 
-	menu_shell_data = gtk_menu_shell_get_menu_shell_data(menu_shell);
+	if (shell->window != NULL)
+		gtk_window_disconnect_menu_shell(shell->window, menu_shell);
 
-	if (menu_shell_data == NULL)
+	WindowData *data = gtk_window_get_window_data(window);
+	if (data == NULL)
 		return;
 
-	if (window != menu_shell_data->window)
+	DbusmenuMenuitem *item = dbusmenu_gtk_parse_menu_structure(GTK_WIDGET(menu_shell));
+	if (item == NULL)
 	{
-		WindowData *window_data;
-
-		if (menu_shell_data->window != NULL)
-			gtk_window_disconnect_menu_shell(menu_shell_data->window, menu_shell);
-
-		window_data = gtk_window_get_window_data(window);
-
-		if (window_data != NULL)
-		{
-			GSList *iter;
-
-			for (iter = window_data->menus; iter != NULL; iter = g_slist_next(iter))
-				if (iter->data == menu_shell)
-					break;
-
-			if (iter == NULL)
-			{
-				g_debug("gtk_window_connect_menu_shell: connecting new menu shell");
-				DbusmenuMenuitem *item = dbusmenu_gtk_parse_menu_structure(GTK_WIDGET(menu_shell));
-				if (item == NULL)
-				{
-					g_debug("gtk_window_connect_menu_shell: failed to parse menu structure");
-					return;
-				}
-				window_data->menus = g_slist_append(window_data->menus, g_object_ref(menu_shell));
-				fix_dbusmenu(GTK_WIDGET(menu_shell), NULL);
-				schedule_fix(GTK_WIDGET(menu_shell));
-				if (GTK_IS_MENU_BAR(menu_shell))
-					gtk_container_foreach(GTK_CONTAINER(menu_shell), connect_menu_mnemonic, NULL);
-
-				/* Keep the parsed model until the session bus is available. */
-				menu_shell_data->window = window;
-				menu_shell_data->pending_root = item;
-				update_window_appmenu(window, window_data);
-			}
-		}
+		g_debug("gtk_window_connect_menu_shell: failed to parse menu structure");
+		return;
 	}
+
+	/* Record ownership before menu fixups can trigger callbacks. */
+	shell->window = window;
+	shell->pending_root = item;
+	data->menus = g_slist_append(data->menus, g_object_ref(menu_shell));
+
+	fix_dbusmenu(GTK_WIDGET(menu_shell), NULL);
+	schedule_fix(GTK_WIDGET(menu_shell));
+	if (GTK_IS_MENU_BAR(menu_shell))
+		gtk_container_foreach(GTK_CONTAINER(menu_shell), connect_menu_mnemonic, NULL);
+
+	update_window_appmenu(window, data);
 }
