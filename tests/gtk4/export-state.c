@@ -14,6 +14,8 @@ static GInputStream *test_icon_load(GLoadableIcon *icon, int size, char **type,
 {
     GInputStream *stream = g_loadable_icon_load(icon, size, type, cancel, error);
     LoadGate *gate = g_object_get_data(G_OBJECT(cancel), "load-gate");
+    gint *count = g_object_get_data(G_OBJECT(cancel), "load-count");
+    if (count) g_atomic_int_inc(count);
     if (gate) {
         g_assert_nonnull(stream);
         g_async_queue_push(gate->started, gate);
@@ -383,6 +385,8 @@ static void check_icons(GtkWidget *bar, int scale)
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
 
     layout = (IconLayout){ .cancel = g_cancellable_new() };
+    gint loads = 0;
+    g_object_set_data(G_OBJECT(layout.cancel), "load-count", &loads);
     DbusmenuMenuitem *removed = dbusmenu_menuitem_new();
     GWeakRef weak;
     g_weak_ref_init(&weak, removed);
@@ -393,9 +397,9 @@ static void check_icons(GtkWidget *bar, int scale)
     export_icon(bar, item, embedded, scale, &layout);
     DbusmenuMenuitem *copy = dbusmenu_menuitem_new();
     export_icon(bar, copy, embedded, scale, &layout);
-    g_assert_cmpuint(g_hash_table_size(layout.pending), ==, 1);
     g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
     drain_icons(&layout);
+    g_assert_cmpint(g_atomic_int_get(&loads), ==, 1);
     g_assert_true(g_variant_equal(dbusmenu_menuitem_property_get_variant(item, "icon-data"),
                                   dbusmenu_menuitem_property_get_variant(copy, "icon-data")));
     g_object_unref(copy);
