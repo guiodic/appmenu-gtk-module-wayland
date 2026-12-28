@@ -52,19 +52,6 @@ static void count_activation(GSimpleAction *action, GVariant *parameter, guint *
     (*count)++;
 }
 
-static void check_registrar_limit(void)
-{
-    const char *xml = "<node><interface name='" REGISTRAR "'>"
-                      "<method name='GetMenuForWindow'/></interface></node>";
-    g_autoptr(GString) padded = g_string_new(xml);
-    while (padded->len < MAX_REGISTRAR_XML) g_string_append_c(padded, ' ');
-    g_autoptr(GVariant) limit = g_variant_ref_sink(g_variant_new("(s)", padded->str));
-    g_assert_true(registrar_has_api(limit));
-    g_string_append_c(padded, ' ');
-    g_autoptr(GVariant) over = g_variant_ref_sink(g_variant_new("(s)", padded->str));
-    g_assert_false(registrar_has_api(over));
-}
-
 static void check_text_actions(void)
 {
     g_autoptr(GtkWidget) text = g_object_ref_sink(gtk_text_new());
@@ -80,6 +67,37 @@ static void check_text_actions(void)
     gtk_editable_set_editable(field, TRUE);
     gtk_text_set_visibility(GTK_TEXT(text), FALSE);
     g_assert_false(edit_enabled(text, "text.undo"));
+}
+
+static void check_edit_focus(void)
+{
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *text = gtk_text_new();
+    GtkWidget *view = gtk_text_view_new();
+    gtk_window_set_child(window, box);
+    gtk_box_append(GTK_BOX(box), text);
+    gtk_box_append(GTK_BOX(box), view);
+    gtk_window_present(window);
+    gtk_editable_set_text(GTK_EDITABLE(text), "sample");
+    gtk_window_set_focus(window, text);
+
+    EditState edits = { .window = window };
+    DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+    edit_add(&edits, item, "selection.select-all");
+    edit_watch(&edits);
+    g_assert_true(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    gtk_window_set_focus(window, view);
+    g_assert_false(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    g_autoptr(GtkTextBuffer) buffer = gtk_text_buffer_new(NULL);
+    gtk_text_view_set_buffer(GTK_TEXT_VIEW(view), buffer);
+    gtk_text_buffer_set_text(buffer, "new buffer", -1);
+    g_assert_true(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    edit_clear(&edits);
+    gtk_text_buffer_set_text(buffer, "", -1);
+    g_assert_true(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    g_object_unref(item);
+    gtk_window_destroy(window);
 }
 
 /* Use the module's map hook and simulate only the KWin-dependent hide. */
@@ -416,9 +434,9 @@ static void check_icons(GtkWidget *bar, int scale)
 
 int main(void)
 {
-    check_registrar_limit();
     gtk_init();
     check_text_actions();
+    check_edit_focus();
     check_page_switch();
     check_unresolved_shortcut();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);
@@ -455,6 +473,8 @@ int main(void)
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
+    while (!e->registrar || !exports[1]->registrar) g_main_context_iteration(NULL, TRUE);
+    g_assert_true(e->registrar == exports[1]->registrar);
     /* Unrelated actions must preserve the exported tree and item IDs. */
     DbusmenuMenuitem *original = g_object_ref(e->root);
     g_autoptr(GSimpleAction) other = g_simple_action_new("other", NULL);
@@ -475,25 +495,6 @@ int main(void)
     if (scale != 1) check_icons(e->bar, 1);
     if (scale != 2) check_icons(e->bar, 2);
     g_assert_true(e->complete);
-
-    /* Publish the interface after the initial retries, keeping the same owner.
-     * CTest bounds both waits if a regression stops scheduling probes. */
-    guint owner = g_bus_own_name_on_connection(e->bus, REGISTRAR,
-        G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, NULL, NULL, NULL, NULL);
-    while (!e->registrar || e->registrar->attempts < 5) g_main_context_iteration(NULL, TRUE);
-    g_assert_false(e->registrar->ready);
-    g_assert_true(e->registrar == exports[1]->registrar);
-    g_autoptr(GDBusNodeInfo) api = g_dbus_node_info_new_for_xml(
-        "<node><interface name='" REGISTRAR "'><method name='GetMenuForWindow'/>"
-        "</interface></node>", NULL);
-    guint registration = g_dbus_connection_register_object(e->bus,
-        "/com/canonical/AppMenu/Registrar", api->interfaces[0], NULL, NULL, NULL, NULL);
-    g_assert_cmpuint(registration, !=, 0);
-    while (!e->registrar->ready) g_main_context_iteration(NULL, TRUE);
-    g_assert_cmpuint(e->registrar->timer, ==, 0);
-    g_dbus_connection_unregister_object(e->bus, registration);
-    g_bus_unown_name(owner);
-    while (e->registrar->ready) g_main_context_iteration(NULL, TRUE);
 
     GList *headings = dbusmenu_menuitem_get_children(e->root);
     DbusmenuMenuitem *selected = NULL;

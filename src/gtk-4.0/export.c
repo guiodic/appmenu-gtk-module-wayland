@@ -1,18 +1,12 @@
 #include "export.h"
+#include "editing.h"
 #include "icons.h"
+#include "registrar.h"
 #include <gdk/wayland/gdkwayland.h>
 #include <libdbusmenu-glib/server.h>
 #include "appmenu.h"
 
 #define KEY "appmenu4-export"
-typedef struct {
-    GDBusConnection *bus; /* Borrowed from the subscribed exports. */
-    GPtrArray *subscribers;
-    GCancellable *probe;
-    char *owner;
-    guint watch, timer, attempts;
-    gboolean ready;
-} Registrar;
 
 typedef struct {
     GtkWidget *bar;
@@ -27,17 +21,19 @@ typedef struct {
     IconLayout icons;
     Registrar *registrar;
     char *path;
-    GPtrArray *models, *edits, *submenus, *previous;
-    GObject *edit_watch;
+    GPtrArray *models, *submenus, *previous;
+    EditState editing;
     guint verify, retries, idle, global;
     gboolean hidden, complete;
-    GPtrArray *edit_filters;
     guint commands;
     gunichar last_key;
     guint next_match;
     struct wl_registry *registry;
     struct org_kde_kwin_appmenu *menu;
 } Export;
+
+static void visibility(Export *e);
+static gboolean rebuild(gpointer data);
 
 /* A command remains usable between a model edit and the idle rebuild
  * only if its source row and every enclosing link survived the edit. */
@@ -99,168 +95,6 @@ static void free_action(gpointer data, GClosure *closure)
     g_free(a);
 }
 
-/* Standard editing actions belong to the focused widget, not the menubar. */
-static gboolean editing_action(const char *name)
-{
-    static const char *const names[] = {
-        "text.undo", "text.redo", "clipboard.cut", "clipboard.copy",
-        "clipboard.paste", "selection.select-all", NULL
-    };
-    return g_strv_contains(names, name);
-}
-
-static GtkWidget *edit_target(GtkWindow *window, const char *name)
-{
-    for (GtkWidget *w = gtk_window_get_focus(window); w; w = gtk_widget_get_parent(w)) {
-        const char *action, *property;
-        GType owner;
-        const GVariantType *parameter;
-        for (guint i = 0; gtk_widget_class_query_action(GTK_WIDGET_GET_CLASS(w), i,
-                 &owner, &action, &parameter, &property); i++) {
-            if (!parameter && g_str_equal(action, name))
-                return gtk_widget_is_sensitive(w) ? w : NULL;
-        }
-    }
-    return NULL;
-}
-
-/* GtkText keeps its undo stack private. GtkTextView exposes its buffer
- * history, and individual text ranges may override the view's editability. */
-static gboolean edit_enabled(GtkWidget *w, const char *name)
-{
-    if (!w || !gtk_widget_is_sensitive(w)) return FALSE;
-    gboolean selection, content, editable, cut, paste;
-    if (GTK_IS_TEXT_VIEW(w)) {
-        GtkTextView *view = GTK_TEXT_VIEW(w);
-        GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
-        editable = gtk_text_view_get_editable(view);
-        if (g_str_equal(name, "text.undo"))
-            return editable && gtk_text_buffer_get_can_undo(buffer);
-        if (g_str_equal(name, "text.redo"))
-            return editable && gtk_text_buffer_get_can_redo(buffer);
-        GtkTextIter start, end, cursor;
-        selection = gtk_text_buffer_get_selection_bounds(buffer, &start, &end);
-        content = gtk_text_buffer_get_char_count(buffer) > 0;
-        gtk_text_buffer_get_iter_at_mark(buffer, &cursor, gtk_text_buffer_get_insert(buffer));
-        paste = gtk_text_iter_can_insert(&cursor, editable);
-        cut = FALSE;
-        if (g_str_equal(name, "clipboard.cut")) {
-            while (gtk_text_iter_compare(&start, &end) < 0) {
-                if (gtk_text_iter_editable(&start, editable)) return TRUE;
-                if (!gtk_text_iter_forward_to_tag_toggle(&start, NULL)) break;
-            }
-        }
-    } else if (GTK_IS_EDITABLE(w)) {
-        GtkEditable *field = GTK_EDITABLE(w);
-        editable = gtk_editable_get_editable(field);
-        gboolean visible = !GTK_IS_TEXT(w) || gtk_text_get_visibility(GTK_TEXT(w));
-        if (g_str_has_prefix(name, "text."))
-            return visible && editable && gtk_editable_get_enable_undo(field);
-        selection = visible && gtk_editable_get_selection_bounds(field, NULL, NULL);
-        content = *gtk_editable_get_text(field) != 0;
-        cut = selection && editable;
-        paste = editable;
-    } else {
-        return TRUE;
-    }
-    if (g_str_equal(name, "clipboard.copy")) return selection;
-    if (g_str_equal(name, "clipboard.cut")) return cut;
-    if (g_str_equal(name, "selection.select-all")) return content;
-    return paste && gdk_content_formats_contain_gtype(
-        gdk_clipboard_get_formats(gtk_widget_get_clipboard(w)), G_TYPE_STRING);
-}
-
-static void refresh_edits(Export *e)
-{
-    for (guint i = 0; i < e->edits->len; i++) {
-        DbusmenuMenuitem *item = e->edits->pdata[i];
-        const char *name = g_object_get_data(G_OBJECT(item), "appmenu4-edit");
-        dbusmenu_menuitem_property_set_bool(item, "enabled",
-            edit_enabled(edit_target(e->window, name), name));
-    }
-}
-
-static void schedule(Export *e);
-
-typedef struct {
-    gboolean disabled, hidden;
-    char name[];
-} EditFilter;
-
-static gboolean edit_hidden(Export *e, EditFilter *filter)
-{
-    GtkWidget *widget = edit_target(e->window, filter->name);
-    return !widget || (filter->disabled && !edit_enabled(widget, filter->name));
-}
-
-/* Typing should only replace the layout when visibility actually changes. */
-static void check_edit_filters(Export *e)
-{
-    for (guint i = 0; i < e->edit_filters->len; i++) {
-        EditFilter *filter = e->edit_filters->pdata[i];
-        if (filter->hidden != edit_hidden(e, filter)) {
-            schedule(e);
-            break;
-        }
-    }
-}
-
-static void edits_changed(GObject *watch)
-{
-    Export *e = g_object_get_data(watch, KEY);
-    check_edit_filters(e);
-    refresh_edits(e);
-}
-
-static void watch_edits(Export *e);
-
-static void editor_changed(Export *e)
-{
-    check_edit_filters(e);
-    watch_edits(e);
-}
-
-static void buffer_changed(GObject *watch)
-{
-    editor_changed(g_object_get_data(watch, KEY));
-}
-
-static void watch_edits(Export *e)
-{
-    /* A single lifetime object disconnects the old widget and buffer without
-     * retaining either of them when focus moves to another editor. */
-    g_clear_object(&e->edit_watch);
-    if (!e->edits->len && !e->edit_filters->len) return;
-    GObject *watch = e->edit_watch = g_object_new(G_TYPE_OBJECT, NULL);
-    g_object_set_data(watch, KEY, e);
-    for (GtkWidget *w = gtk_window_get_focus(e->window); w; w = gtk_widget_get_parent(w)) {
-        if (!GTK_IS_TEXT_VIEW(w) && !GTK_IS_EDITABLE(w)) continue;
-        const char *signals[] = {"notify::editable", "state-flags-changed",
-            "notify::cursor-position", "notify::selection-bound", "notify::visibility",
-            "notify::enable-undo", "notify::text"};
-        for (guint i = 0; i < G_N_ELEMENTS(signals); i++)
-            g_signal_connect_object(w, signals[i], G_CALLBACK(edits_changed), watch, G_CONNECT_SWAPPED);
-        if (GTK_IS_TEXT(w))
-            g_signal_connect_object(w, "changed", G_CALLBACK(edits_changed), watch,
-                                    G_CONNECT_SWAPPED | G_CONNECT_AFTER);
-        if (GTK_IS_TEXT_VIEW(w)) {
-            GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(w));
-            g_signal_connect_object(w, "notify::buffer", G_CALLBACK(buffer_changed), watch, G_CONNECT_SWAPPED);
-            const char *changes[] = {"notify::has-selection", "notify::cursor-position",
-                "notify::can-undo", "notify::can-redo", "changed", "apply-tag", "remove-tag"};
-            for (guint i = 0; i < G_N_ELEMENTS(changes); i++)
-                g_signal_connect_object(buffer, changes[i], G_CALLBACK(edits_changed),
-                                        watch, G_CONNECT_SWAPPED | G_CONNECT_AFTER);
-        }
-        break;
-    }
-    g_signal_connect_object(gtk_widget_get_clipboard(e->bar), "changed",
-                            G_CALLBACK(edits_changed), watch, G_CONNECT_SWAPPED);
-    refresh_edits(e);
-}
-
-static void visibility(Export *e);
-
 static void activate(DbusmenuMenuitem *item, guint time, Action *a)
 {
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->widget);
@@ -281,10 +115,9 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
     }
 }
 
-static gboolean rebuild(gpointer data);
-
-static void schedule(Export *e)
+static void schedule(gpointer data)
 {
+    Export *e = data;
     if (!e->idle)
         e->idle = g_idle_add(rebuild, e);
 }
@@ -308,6 +141,8 @@ static void disconnect_models(Export *e)
     g_clear_object(&e->probe_anchor);
     g_clear_object(&e->probe_model);
 }
+
+/* Keyboard shortcuts */
 
 static gboolean set_shortcut(DbusmenuMenuitem *item, guint key, GdkModifierType mods)
 {
@@ -368,6 +203,8 @@ static gboolean window_shortcut(GtkWindow *window, DbusmenuMenuitem *item, Actio
     }
     return FALSE;
 }
+
+/* Widget-scoped action lookup */
 
 /* A private group has no public getter. Let GTK resolve each detailed
  * action in an unmapped popover in the bar's action scope. A permanent
@@ -467,6 +304,8 @@ static void bind_probe_state(Export *e, GtkWidget *row, DbusmenuMenuitem *item)
     probe_active_changed(row, active, item);
     g_signal_connect_object(row, "notify::active", G_CALLBACK(probe_active_changed), item, 0);
 }
+
+/* Lazy submenus and stable link IDs */
 
 static gpointer action_group(Export *e, const char *name)
 {
@@ -696,6 +535,8 @@ static DbusmenuMenuitem *submenu_item(Export *e, int parent, MenuRow **path,
     return item;
 }
 
+/* GMenuModel to DBusMenu translation */
+
 static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
                         int index, char *name, GtkWidget *row, MenuRow *path)
 {
@@ -707,8 +548,7 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
     g_signal_connect_data(item, "item-activated", G_CALLBACK(activate), a, free_action, 0);
 
     if (!a->target && editing_action(name)) {
-        g_object_set_data_full(G_OBJECT(item), "appmenu4-edit", g_strdup(name), g_free);
-        g_ptr_array_add(e->edits, item);
+        edit_add(&e->editing, item, name);
         shortcut(gtk_window_get_application(e->window), item, a);
         return;
     }
@@ -748,14 +588,8 @@ static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char 
 
     g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(
         model, index, G_MENU_ATTRIBUTE_TARGET, NULL);
-    if (editing_action(name) && !target) {
-        EditFilter *filter = g_malloc(sizeof *filter + strlen(name) + 1);
-        strcpy(filter->name, name);
-        filter->disabled = disabled;
-        filter->hidden = edit_hidden(e, filter);
-        g_ptr_array_add(e->edit_filters, filter);
-        return filter->hidden;
-    }
+    if (editing_action(name) && !target)
+        return edit_filter(&e->editing, name, disabled);
 
     if (row) {
         /* Only action-disabled changes the structure on sensitivity updates.
@@ -888,7 +722,7 @@ static gboolean mnemonic(GtkEventControllerKey *keys, guint key, guint code,
 static void visibility(Export *e)
 {
     /* Hiding a stack page itself would select a different page. */
-    gboolean hide = e->menu && e->registrar && e->registrar->ready && e->complete &&
+    gboolean hide = e->menu && registrar_is_ready(e->registrar) && e->complete &&
                     !GTK_IS_STACK(gtk_widget_get_parent(e->bar)) &&
                     g_strcmp0(g_getenv("APPMENU4_HIDE"), "0") != 0;
     if (hide != e->hidden) {
@@ -910,8 +744,7 @@ static gboolean rebuild(gpointer data)
         .theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))
     };
     GMenuModel *model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(e->bar));
-    g_ptr_array_set_size(e->edits, 0);
-    g_ptr_array_set_size(e->edit_filters, 0);
+    edit_clear(&e->editing);
     e->commands = 0;
     e->previous = e->submenus;
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
@@ -927,7 +760,7 @@ static gboolean rebuild(gpointer data)
         observe(e, G_OBJECT(rows), "items-changed");
     }
     if (!e->commands) e->complete = FALSE;
-    watch_edits(e);
+    edit_watch(&e->editing);
     dbusmenu_server_set_root(e->server, root);
     g_clear_object(&e->root);
     e->root = root;
@@ -935,6 +768,8 @@ static gboolean rebuild(gpointer data)
     visibility(e);
     return G_SOURCE_REMOVE;
 }
+
+/* Wayland publication and D-Bus readiness */
 
 static void announced(void *data, struct wl_registry *registry, uint32_t id,
                       const char *interface, uint32_t version)
@@ -968,33 +803,10 @@ static void removed(void *data, struct wl_registry *registry, uint32_t id)
 
 static const struct wl_registry_listener listener = {announced, removed};
 
-#define REGISTRAR "com.canonical.AppMenu.Registrar"
-
-/* One name watch and one probe per session connection. Visibility changes
- * can synchronously destroy any window, including the last subscriber. */
-static void registrar_status(Registrar *r, gboolean ready)
+static void registrar_changed(GCancellable *token)
 {
-    if (r->ready == ready) return;
-    r->ready = ready;
-    g_autoptr(GPtrArray) tokens = g_ptr_array_new_with_free_func(g_object_unref);
-    for (guint i = 0; i < r->subscribers->len; i++)
-        g_ptr_array_add(tokens, g_object_ref(r->subscribers->pdata[i]));
-    for (guint i = 0; i < tokens->len; i++) {
-        Export *e = g_object_get_data(tokens->pdata[i], KEY);
-        if (e) visibility(e);
-    }
-}
-
-static void clear_registrar(Registrar *r)
-{
-    if (r->probe) {
-        g_object_set_data(G_OBJECT(r->probe), KEY, NULL);
-        g_cancellable_cancel(r->probe);
-        g_clear_object(&r->probe);
-    }
-    if (r->timer) g_source_remove(r->timer);
-    r->timer = r->attempts = 0;
-    g_clear_pointer(&r->owner, g_free);
+    Export *e = g_object_get_data(G_OBJECT(token), KEY);
+    if (e) visibility(e);
 }
 
 /* Fast startup retries, then at most one probe every 30 seconds. */
@@ -1002,97 +814,6 @@ static guint retry_delay(guint *attempt)
 {
     if (*attempt >= 10) return 30000;
     return 50u << (*attempt)++;
-}
-
-static gboolean probe_registrar(gpointer data);
-
-/* Bound XML parsing on the GTK thread, including the cost of building
- * the introspection tree. The D-Bus reply has already been received. */
-#define MAX_REGISTRAR_XML (256u * 1024u)
-
-static gboolean registrar_has_api(GVariant *reply)
-{
-    g_autoptr(GVariant) value = g_variant_get_child_value(reply, 0);
-    gsize length;
-    const char *xml = g_variant_get_string(value, &length);
-    if (length > MAX_REGISTRAR_XML) return FALSE;
-    g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, NULL);
-    GDBusInterfaceInfo *api = node ? g_dbus_node_info_lookup_interface(node, REGISTRAR) : NULL;
-    return api && g_dbus_interface_info_lookup_method(api, "GetMenuForWindow");
-}
-
-/* Ownership alone is insufficient. Check the unique owner's API without
- * assuming that a Wayland surface has an X11 ID. This is a readiness
- * check, not authentication of other processes on the session bus. */
-static void registrar_ready(GObject *bus, GAsyncResult *result, gpointer data)
-{
-    g_autoptr(GCancellable) token = data;
-    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, NULL);
-    Registrar *r = g_object_get_data(G_OBJECT(token), KEY);
-    if (!r) return;
-    gboolean available = reply && registrar_has_api(reply);
-    /* Plasma acquires the name before registering the object. Retry only
-     * during startup, then rely on the name watch for owner changes. */
-    if (!available && r->attempts < 6)
-        r->timer = g_timeout_add(retry_delay(&r->attempts), probe_registrar, r);
-    registrar_status(r, available);
-}
-
-static gboolean probe_registrar(gpointer data)
-{
-    Registrar *r = data;
-    r->timer = 0;
-    g_dbus_connection_call(r->bus, r->owner, "/com/canonical/AppMenu/Registrar",
-        "org.freedesktop.DBus.Introspectable", "Introspect", NULL, G_VARIANT_TYPE("(s)"),
-        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, r->probe, registrar_ready, g_object_ref(r->probe));
-    return G_SOURCE_REMOVE;
-}
-
-static void appeared(GDBusConnection *bus, const char *name, const char *owner, gpointer data)
-{
-    Registrar *r = data;
-    clear_registrar(r);
-    r->owner = g_strdup(owner);
-    r->probe = g_cancellable_new();
-    g_object_set_data(G_OBJECT(r->probe), KEY, r);
-    probe_registrar(r);
-    registrar_status(r, FALSE);
-}
-
-static void vanished(GDBusConnection *bus, const char *name, gpointer data)
-{
-    Registrar *r = data;
-    clear_registrar(r);
-    registrar_status(r, FALSE);
-}
-
-static void watch_registrar(Export *e)
-{
-    Registrar *r = g_object_get_data(G_OBJECT(e->bus), KEY "-registrar");
-    if (!r) {
-        r = g_new0(Registrar, 1);
-        r->bus = e->bus;
-        r->subscribers = g_ptr_array_new();
-        g_object_set_data(G_OBJECT(r->bus), KEY "-registrar", r);
-        r->watch = g_bus_watch_name_on_connection(r->bus, REGISTRAR,
-            G_BUS_NAME_WATCHER_FLAGS_NONE, appeared, vanished, r, NULL);
-    }
-    e->registrar = r;
-    g_ptr_array_add(r->subscribers, e->pending);
-}
-
-static void unwatch_registrar(Export *e)
-{
-    Registrar *r = e->registrar;
-    if (!r) return;
-    e->registrar = NULL;
-    g_ptr_array_remove_fast(r->subscribers, e->pending);
-    if (r->subscribers->len) return;
-    g_object_set_data(G_OBJECT(r->bus), KEY "-registrar", NULL);
-    g_bus_unwatch_name(r->watch);
-    clear_registrar(r);
-    g_ptr_array_unref(r->subscribers);
-    g_free(r);
 }
 
 static gboolean verify(gpointer data);
@@ -1121,8 +842,52 @@ static void ready(GObject *bus, GAsyncResult *result, gpointer data)
     GdkDisplay *display = gtk_widget_get_display(e->bar);
     e->registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
     wl_registry_add_listener(e->registry, &listener, e);
-    watch_registrar(e);
+    e->registrar = registrar_watch(e->bus, e->pending, registrar_changed);
 }
+
+static gboolean verify(gpointer data)
+{
+    Export *e = data;
+    e->verify = 0;
+    const char *name = g_dbus_connection_get_unique_name(e->bus);
+    g_dbus_connection_call(e->bus, name, e->path, "com.canonical.dbusmenu", "GetLayout",
+        g_variant_new("(ii@as)", 0, 0, g_variant_new_strv(NULL, 0)), NULL,
+        G_DBUS_CALL_FLAGS_NONE, 2000, e->pending, ready, g_object_ref(e->pending));
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean acquire_bus(gpointer data);
+
+static void connected(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GCancellable) token = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, &error);
+    Export *e = g_object_get_data(G_OBJECT(token), KEY);
+    if (!e) return;
+    if (!bus) {
+        retry(e, acquire_bus, error);
+        return;
+    }
+    e->retries = 0;
+    e->bus = g_steal_pointer(&bus);
+    e->server = dbusmenu_server_new(e->path);
+    g_signal_connect_swapped(e->bar, "direction-changed", G_CALLBACK(schedule), e);
+    g_signal_connect_swapped(e->bar, "notify::scale-factor", G_CALLBACK(schedule), e);
+    g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
+    rebuild(e);
+    e->verify = g_idle_add(verify, e);
+}
+
+static gboolean acquire_bus(gpointer data)
+{
+    Export *e = data;
+    e->verify = 0;
+    g_bus_get(G_BUS_TYPE_SESSION, e->pending, connected, g_object_ref(e->pending));
+    return G_SOURCE_REMOVE;
+}
+
+/* Window and bar lifetime */
 
 static void cleanup(gpointer data)
 {
@@ -1130,7 +895,7 @@ static void cleanup(gpointer data)
     /* Removing a controller does not disconnect it if another owner keeps it. */
     g_signal_handlers_disconnect_by_data(e->keys, e);
     g_object_set_data(G_OBJECT(e->pending), KEY, NULL);
-    unwatch_registrar(e);
+    registrar_unwatch(e->registrar, e->pending);
     g_cancellable_cancel(e->pending);
     g_object_unref(e->pending);
     if (e->verify) g_source_remove(e->verify);
@@ -1139,10 +904,8 @@ static void cleanup(gpointer data)
     if (e->registry) wl_registry_destroy(e->registry);
     g_signal_handlers_disconnect_by_data(e->window, e);
     g_signal_handlers_disconnect_by_data(e->bar, e);
-    g_clear_object(&e->edit_watch);
+    edit_clear(&e->editing);
     disconnect_models(e);
-    g_ptr_array_unref(e->edit_filters);
-    g_ptr_array_unref(e->edits);
     g_ptr_array_unref(e->models);
     g_object_set_data(G_OBJECT(e->window), KEY, NULL);
     if (gtk_event_controller_get_widget(e->keys) == GTK_WIDGET(e->window))
@@ -1207,48 +970,6 @@ static void root_changed(Export *e)
         detach(GTK_WIDGET(e->window), e);
 }
 
-static gboolean verify(gpointer data)
-{
-    Export *e = data;
-    e->verify = 0;
-    const char *name = g_dbus_connection_get_unique_name(e->bus);
-    g_dbus_connection_call(e->bus, name, e->path, "com.canonical.dbusmenu", "GetLayout",
-        g_variant_new("(ii@as)", 0, 0, g_variant_new_strv(NULL, 0)), NULL,
-        G_DBUS_CALL_FLAGS_NONE, 2000, e->pending, ready, g_object_ref(e->pending));
-    return G_SOURCE_REMOVE;
-}
-
-static gboolean acquire_bus(gpointer data);
-
-static void connected(GObject *source, GAsyncResult *result, gpointer data)
-{
-    g_autoptr(GCancellable) token = data;
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, &error);
-    Export *e = g_object_get_data(G_OBJECT(token), KEY);
-    if (!e) return;
-    if (!bus) {
-        retry(e, acquire_bus, error);
-        return;
-    }
-    e->retries = 0;
-    e->bus = g_steal_pointer(&bus);
-    e->server = dbusmenu_server_new(e->path);
-    g_signal_connect_swapped(e->bar, "direction-changed", G_CALLBACK(schedule), e);
-    g_signal_connect_swapped(e->bar, "notify::scale-factor", G_CALLBACK(schedule), e);
-    g_signal_connect_swapped(e->bar, "notify::menu-model", G_CALLBACK(schedule), e);
-    rebuild(e);
-    e->verify = g_idle_add(verify, e);
-}
-
-static gboolean acquire_bus(gpointer data)
-{
-    Export *e = data;
-    e->verify = 0;
-    g_bus_get(G_BUS_TYPE_SESSION, e->pending, connected, g_object_ref(e->pending));
-    return G_SOURCE_REMOVE;
-}
-
 void export_bar(GtkWindow *window, GtkWidget *bar)
 {
     static guint serial;
@@ -1270,9 +991,7 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     g_signal_connect(e->keys, "key-pressed", G_CALLBACK(mnemonic), e);
     gtk_widget_add_controller(GTK_WIDGET(window), g_object_ref(e->keys));
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
-    e->edit_filters = g_ptr_array_new_with_free_func(g_free);
-    e->edits = g_ptr_array_new();
-    g_signal_connect_swapped(window, "notify::focus-widget", G_CALLBACK(editor_changed), e);
+    e->editing = (EditState){ .window = window, .schedule = schedule, .data = e };
     e->models = g_ptr_array_new_with_free_func(g_object_unref);
     g_object_set_data(G_OBJECT(window), KEY, e);
     g_object_set_data_full(G_OBJECT(bar), KEY, e, cleanup);
