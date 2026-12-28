@@ -186,7 +186,7 @@ G_GNUC_INTERNAL void gtk_widget_disconnect_settings(GtkWidget *widget)
 {
 	GtkSettings *settings = gtk_widget_get_settings(widget);
 	if (settings != NULL)
-		g_signal_handlers_disconnect_by_data(settings, widget);
+		g_signal_handlers_disconnect_by_func(settings, gtk_settings_handle_gtk_shell_shows_menubar, widget);
 }
 
 #if (GTK_MAJOR_VERSION < 3) || defined(GDK_WINDOWING_WAYLAND) || defined(GDK_WINDOWING_X11)
