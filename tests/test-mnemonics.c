@@ -747,6 +747,43 @@ static gboolean heartbeat(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+static void test_menu_publication(void)
+{
+    ensure_test_hooks();
+    GtkWidget *widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWindow *owner = GTK_WINDOW(widget);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(widget), box);
+    GtkWidget *menubar = append_bar(box);
+    gtk_widget_show_all(widget);
+    MenuShellData *shell = gtk_menu_shell_peek_menu_shell_data(GTK_MENU_SHELL(menubar));
+    WindowData *data = gtk_window_peek_window_data(owner);
+    guint before = bus_requests;
+
+    /* Stop between server construction and libdbusmenu's async registration. */
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (shell->server == NULL && g_get_monotonic_time() < deadline)
+        g_main_context_iteration(NULL, FALSE);
+    g_assert_nonnull(shell->server);
+    g_assert_null(data->published_server);
+    gtk_window_republish_appmenu(owner);
+    assert_export(widget, NULL);
+    assert_export(widget, menubar);
+
+    /* Simulate losing the surface address using the X11 backend under Xvfb. */
+    DbusmenuServer *server = shell->server;
+    for (guint i = 0; i < 3; i++) {
+        appmenu_set_address(gtk_widget_get_window(widget), NULL, NULL);
+        assert_export(widget, NULL);
+        gtk_window_republish_appmenu(owner);
+        g_assert_true(data->published_server == server);
+        assert_export(widget, menubar);
+    }
+    g_assert_cmpuint(bus_requests, ==, before);
+    gtk_widget_destroy(widget);
+    drain();
+}
+
 static void test_slow_bus_cancellation(void)
 {
     ensure_test_hooks();
@@ -1022,6 +1059,7 @@ int main(int argc, char **argv)
     g_test_add_func("/appmenu/bar-reuse", test_bar_reuse);
     g_test_add_func("/appmenu/parse-failure", test_parse_failure);
     g_test_add_func("/appmenu/initial-bus-failure", test_initial_bus_failure);
+    g_test_add_func("/appmenu/menu-publication", test_menu_publication);
     g_test_add_func("/appmenu/slow-bus-cancellation", test_slow_bus_cancellation);
     g_test_add_func("/appmenu/application-menubar", test_application_menubar);
     g_test_add_func("/appmenu/native-menu-path-release", test_native_menu_path_release);
