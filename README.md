@@ -1,6 +1,7 @@
 # GTK global menu on Plasma Wayland
 
-GTK3 is enabled by default. For GTK4 applications with a `GtkPopoverMenuBar`,
+CMake builds the GTK3 module by default and adds the GTK4 module when
+pkg-config finds `gtk4-wayland`. For applications with a `GtkPopoverMenuBar`,
 see [GTK4 support](#gtk4-support-cmake).
 
 ## GTK3
@@ -194,6 +195,10 @@ X11 startup with Wayland disabled. Native Wayland startup should additionally
 be checked in a Wayland session with `run-on-wayland` both enabled and disabled.
 
 ## GTK4 support (CMake)
+
+The default `-DBUILD_GTK4=AUTO` skips GTK4 if its Wayland development files
+are missing. Use `ON` to require GTK4 or `OFF` to skip it. If an existing build
+directory has cached `OFF`, pass `-DBUILD_GTK4=AUTO` to enable detection.
 
 To build just the GTK4 module and demo,
 install the dependencies in [the GTK4 notes](tests/gtk4/README.md) and run
