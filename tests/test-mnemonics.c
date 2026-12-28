@@ -721,6 +721,43 @@ static gboolean heartbeat(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+static void test_menu_icons(void)
+{
+    GtkWidget *entry = g_object_ref_sink(gtk_menu_item_new());
+    GtkWidget *image = gtk_image_new_from_icon_name("document-open", GTK_ICON_SIZE_MENU);
+    gtk_container_add(GTK_CONTAINER(entry), image);
+    DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+    fix_dbusmenu_icon(GTK_MENU_ITEM(entry), item);
+    g_assert_cmpstr(dbusmenu_menuitem_property_get(item, "icon-name"), ==, "document-open");
+
+    GdkPixbuf *pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 16, 16);
+    gdk_pixbuf_fill(pixbuf, 0x336699ff);
+    g_object_add_weak_pointer(G_OBJECT(pixbuf), (gpointer *)&pixbuf);
+    gtk_image_set_from_pixbuf(GTK_IMAGE(image), pixbuf);
+    g_object_unref(pixbuf);
+    /* Preserve the original export when libdbusmenu already has an icon. */
+    fix_dbusmenu_icon(GTK_MENU_ITEM(entry), item);
+    g_assert_null(dbusmenu_menuitem_property_get_variant(item, "icon-data"));
+    g_object_unref(item);
+
+    item = dbusmenu_menuitem_new();
+    fix_dbusmenu_icon(GTK_MENU_ITEM(entry), item);
+    GVariant *data = dbusmenu_menuitem_property_get_variant(item, "icon-data");
+    g_assert_nonnull(data);
+    g_assert_nonnull(pixbuf);
+    gtk_image_clear(GTK_IMAGE(image));
+    g_assert_null(pixbuf);
+
+    /* Decode the exported PNG through the non-pixbuf GIcon path. */
+    g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(data);
+    g_autoptr(GIcon) icon = g_bytes_icon_new(bytes);
+    g_autoptr(GdkPixbuf) decoded = resolve_pixbuf_for_icon(entry, icon);
+    g_assert_nonnull(decoded);
+    g_assert_cmpuint(gdk_pixbuf_get_pixels(decoded)[0], ==, 0x33);
+    g_object_unref(item);
+    g_object_unref(entry);
+}
+
 static void test_menu_publication(void)
 {
     ensure_test_hooks();
@@ -1072,6 +1109,7 @@ int main(int argc, char **argv)
     g_test_add_func("/appmenu/bar-reuse", test_bar_reuse);
     g_test_add_func("/appmenu/parse-failure", test_parse_failure);
     g_test_add_func("/appmenu/initial-bus-failure", test_initial_bus_failure);
+    g_test_add_func("/appmenu/menu-icons", test_menu_icons);
     g_test_add_func("/appmenu/menu-publication", test_menu_publication);
     g_test_add_func("/appmenu/shared-bus-lookup", test_shared_bus_lookup);
     g_test_add_func("/appmenu/application-menubar", test_application_menubar);

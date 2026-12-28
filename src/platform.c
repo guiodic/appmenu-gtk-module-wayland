@@ -140,7 +140,7 @@ G_GNUC_INTERNAL void gtk_widget_set_x11_property_string(GtkWidget *widget, const
 
 G_GNUC_INTERNAL WindowData *gtk_x11_window_get_window_data(GtkWindow *window)
 {
-	if (window == NULL || !GTK_IS_WINDOW(window))
+	if (!GTK_IS_WINDOW(window))
 		return NULL;
 	WindowData *data = g_object_get_qdata(G_OBJECT(window), appmenu_gtk_wayland_window_data_quark());
 	if (data == NULL)
@@ -379,7 +379,7 @@ G_GNUC_INTERNAL WindowData *gtk_wayland_window_get_window_data(GtkWindow *window
 	}
 	WindowData *window_data;
 
-	if (window == NULL || !GTK_IS_WINDOW(window))
+	if (!GTK_IS_WINDOW(window))
 		return NULL;
 
 	window_data = g_object_get_qdata(G_OBJECT(window), appmenu_gtk_wayland_window_data_quark());

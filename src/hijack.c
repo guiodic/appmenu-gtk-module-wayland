@@ -38,9 +38,7 @@ static void (*pre_hijacked_window_unrealize)(GtkWidget *widget);
 
 static void (*pre_hijacked_window_map)(GtkWidget *widget);
 
-#if GTK_MAJOR_VERSION == 3
 static void (*pre_hijacked_application_window_realize)(GtkWidget *widget);
-#endif
 
 static void (*pre_hijacked_menu_bar_realize)(GtkWidget *widget);
 
@@ -50,9 +48,6 @@ static void (*pre_hijacked_widget_size_allocate)(GtkWidget *widget, GtkAllocatio
 
 static void (*pre_hijacked_menu_bar_size_allocate)(GtkWidget *widget, GtkAllocation *allocation);
 
-#if GTK_MAJOR_VERSION == 2
-static void (*pre_hijacked_menu_bar_size_request)(GtkWidget *widget, GtkRequisition *requisition);
-#elif GTK_MAJOR_VERSION == 3
 static void (*pre_hijacked_menu_bar_get_preferred_width)(GtkWidget *widget, gint *minimum_width,
                                                          gint *natural_width);
 
@@ -66,7 +61,6 @@ static void (*pre_hijacked_menu_bar_get_preferred_width_for_height)(GtkWidget *w
 static void (*pre_hijacked_menu_bar_get_preferred_height_for_width)(GtkWidget *widget, gint width,
                                                                     gint *minimum_height,
                                                                     gint *natural_height);
-#endif
 
 /* GtkApplicationWindow omits its menubar when the desktop exports GMenu.
  * Keep a private, offscreen bar in that case: GTK still registers its mnemonics
@@ -172,7 +166,6 @@ static void sync_application_owner(GObject *object, GParamSpec *pspec, GtkWidget
 static void hijacked_window_realize(GtkWidget *widget)
 {
 	g_debug("hijacked_window_realize");
-	g_return_if_fail(GTK_IS_WINDOW(widget));
 
 	GdkScreen *screen      = gtk_widget_get_screen(widget);
 	GdkVisual *visual      = gdk_screen_get_rgba_visual(screen);
@@ -207,9 +200,6 @@ static void hijacked_window_map(GtkWidget *widget)
 
 static void hijacked_window_unrealize(GtkWidget *widget)
 {
-	if (widget == NULL || !GTK_IS_WINDOW(widget))
-		return;
-
 	if (GTK_IS_APPLICATION_WINDOW(widget))
 	{
 		g_signal_handlers_disconnect_by_func(gtk_widget_get_settings(widget), sync_application_bar, widget);
@@ -234,8 +224,6 @@ static void hijacked_window_unrealize(GtkWidget *widget)
 static void hijacked_application_window_realize(GtkWidget *widget)
 {
 	g_debug("hijacked_application_window_realize");
-	g_return_if_fail(GTK_IS_APPLICATION_WINDOW(widget));
-	g_debug("hijacked_application_window_realize: GTK_IS_APPLICATION_WINDOW");
 
 	if (pre_hijacked_application_window_realize != NULL)
 		pre_hijacked_application_window_realize(widget);
@@ -261,8 +249,6 @@ static void hijacked_menu_bar_realize(GtkWidget *widget)
 	g_debug("hijacked_menu_bar_realize");
 	GtkWidget *window;
 
-	g_return_if_fail(GTK_IS_MENU_BAR(widget));
-
 	if (pre_hijacked_menu_bar_realize != NULL)
 		(*pre_hijacked_menu_bar_realize)(widget);
 
@@ -282,9 +268,6 @@ static void hijacked_menu_bar_unrealize(GtkWidget *widget)
 {
 	MenuShellData *menu_shell_data;
 
-	if (widget == NULL || !GTK_IS_MENU_BAR(widget))
-		return;
-
 	menu_shell_data = gtk_menu_shell_peek_menu_shell_data((GtkMenuShell *)widget);
 
 	gtk_widget_disconnect_settings(widget);
@@ -301,8 +284,6 @@ static void hijacked_menu_bar_size_allocate(GtkWidget *widget, GtkAllocation *al
 {
 	GtkAllocation zero = { 0, 0, 0, 0 };
 	GdkWindow *window;
-
-	g_return_if_fail(GTK_IS_MENU_BAR(widget));
 
 	if (gtk_widget_shell_shows_menubar(widget))
 	{
@@ -327,26 +308,9 @@ static void hijacked_menu_bar_size_allocate(GtkWidget *widget, GtkAllocation *al
 		pre_hijacked_menu_bar_size_allocate(widget, allocation);
 }
 
-#if GTK_MAJOR_VERSION == 2
-static void hijacked_menu_bar_size_request(GtkWidget *widget, GtkRequisition *requisition)
-{
-	g_return_if_fail(GTK_IS_MENU_BAR(widget));
-
-	if (pre_hijacked_menu_bar_size_request != NULL)
-		pre_hijacked_menu_bar_size_request(widget, requisition);
-
-	if (gtk_widget_shell_shows_menubar(widget))
-	{
-		requisition->width  = 0;
-		requisition->height = 0;
-	}
-}
-#elif GTK_MAJOR_VERSION == 3
 static void hijacked_menu_bar_get_preferred_width(GtkWidget *widget, gint *minimum_width,
                                                   gint *natural_width)
 {
-	g_return_if_fail(GTK_IS_MENU_BAR(widget));
-
 	if (pre_hijacked_menu_bar_get_preferred_width != NULL)
 		pre_hijacked_menu_bar_get_preferred_width(widget, minimum_width, natural_width);
 
@@ -360,8 +324,6 @@ static void hijacked_menu_bar_get_preferred_width(GtkWidget *widget, gint *minim
 static void hijacked_menu_bar_get_preferred_height(GtkWidget *widget, gint *minimum_height,
                                                    gint *natural_height)
 {
-	g_return_if_fail(GTK_IS_MENU_BAR(widget));
-
 	if (pre_hijacked_menu_bar_get_preferred_height != NULL)
 		pre_hijacked_menu_bar_get_preferred_height(widget, minimum_height, natural_height);
 
@@ -376,8 +338,6 @@ static void hijacked_menu_bar_get_preferred_width_for_height(GtkWidget *widget, 
                                                              gint *minimum_width,
                                                              gint *natural_width)
 {
-	g_return_if_fail(GTK_IS_MENU_BAR(widget));
-
 	if (pre_hijacked_menu_bar_get_preferred_width_for_height != NULL)
 		pre_hijacked_menu_bar_get_preferred_width_for_height(widget,
 		                                                     height,
@@ -395,8 +355,6 @@ static void hijacked_menu_bar_get_preferred_height_for_width(GtkWidget *widget, 
                                                              gint *minimum_height,
                                                              gint *natural_height)
 {
-	g_return_if_fail(GTK_IS_MENU_BAR(widget));
-
 	if (pre_hijacked_menu_bar_get_preferred_height_for_width != NULL)
 		pre_hijacked_menu_bar_get_preferred_height_for_width(widget,
 		                                                     width,
@@ -409,7 +367,6 @@ static void hijacked_menu_bar_get_preferred_height_for_width(GtkWidget *widget, 
 		*natural_height = 0;
 	}
 }
-#endif
 
 static void hijack_window_class_vtable(GType type)
 {
@@ -424,10 +381,8 @@ static void hijack_window_class_vtable(GType type)
 	if (widget_class->realize == pre_hijacked_window_realize)
 		widget_class->realize = hijacked_window_realize;
 
-#if GTK_MAJOR_VERSION == 3
 	if (widget_class->realize == pre_hijacked_application_window_realize)
 		widget_class->realize = hijacked_application_window_realize;
-#endif
 
 	if (widget_class->unrealize == pre_hijacked_window_unrealize)
 		widget_class->unrealize = hijacked_window_unrealize;
@@ -455,7 +410,6 @@ G_GNUC_INTERNAL void store_pre_hijacked()
 		g_type_class_unref(widget_class);
 	}
 
-#if GTK_MAJOR_VERSION == 3
 	/* store the base GtkApplicationWindow realize vfunc */
 	widget_class = g_type_class_ref(GTK_TYPE_APPLICATION_WINDOW);
 	if (widget_class != NULL)
@@ -463,7 +417,6 @@ G_GNUC_INTERNAL void store_pre_hijacked()
 		pre_hijacked_application_window_realize = widget_class->realize;
 		g_type_class_unref(widget_class);
 	}
-#endif
 
 	/* intercept window realize vcalls on GtkWindow */
 	widget_class = g_type_class_ref(GTK_TYPE_WINDOW);
@@ -483,16 +436,12 @@ G_GNUC_INTERNAL void store_pre_hijacked()
 		pre_hijacked_menu_bar_realize       = widget_class->realize;
 		pre_hijacked_menu_bar_unrealize     = widget_class->unrealize;
 		pre_hijacked_menu_bar_size_allocate = widget_class->size_allocate;
-#if GTK_MAJOR_VERSION == 2
-		pre_hijacked_menu_bar_size_request = widget_class->size_request;
-#elif GTK_MAJOR_VERSION == 3
 		pre_hijacked_menu_bar_get_preferred_width  = widget_class->get_preferred_width;
 		pre_hijacked_menu_bar_get_preferred_height = widget_class->get_preferred_height;
 		pre_hijacked_menu_bar_get_preferred_width_for_height =
 		    widget_class->get_preferred_width_for_height;
 		pre_hijacked_menu_bar_get_preferred_height_for_width =
 		    widget_class->get_preferred_height_for_width;
-#endif
 		g_type_class_unref(widget_class);
 	}
 }
@@ -518,10 +467,6 @@ G_GNUC_INTERNAL void hijack_menu_bar_class_vtable(GType type)
 	if (widget_class->size_allocate == pre_hijacked_menu_bar_size_allocate)
 		widget_class->size_allocate = hijacked_menu_bar_size_allocate;
 
-#if GTK_MAJOR_VERSION == 2
-	if (widget_class->size_request == pre_hijacked_menu_bar_size_request)
-		widget_class->size_request = hijacked_menu_bar_size_request;
-#elif GTK_MAJOR_VERSION == 3
 	if (widget_class->get_preferred_width == pre_hijacked_menu_bar_get_preferred_width)
 		widget_class->get_preferred_width = hijacked_menu_bar_get_preferred_width;
 
@@ -537,7 +482,6 @@ G_GNUC_INTERNAL void hijack_menu_bar_class_vtable(GType type)
 	    pre_hijacked_menu_bar_get_preferred_height_for_width)
 		widget_class->get_preferred_height_for_width =
 		    hijacked_menu_bar_get_preferred_height_for_width;
-#endif
 
 	children = g_type_children(type, &n);
 

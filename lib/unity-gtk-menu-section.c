@@ -225,22 +225,7 @@ static void unity_gtk_menu_section_get_item_attributes(GMenuModel *model, gint i
 			                    g_variant_ref_sink(g_variant_new_string(accel_name)));
 		else
 		{
-#if GTK_MAJOR_VERSION == 2
-			/* LP: #1208019 */
-			GtkLabel *accel_label = gtk_menu_item_get_nth_label(item->menu_item, 0);
-
-			if (GTK_IS_ACCEL_LABEL(accel_label))
-			{
-				/* Eclipse uses private API. */
-				if (GTK_ACCEL_LABEL(accel_label)->accel_string != NULL)
-					accel_name =
-					    g_strdup(GTK_ACCEL_LABEL(accel_label)->accel_string);
-			}
-#endif
-
-			if (accel_name == NULL)
-				accel_name =
-				    g_strdup(gtk_menu_item_get_nth_label_label(item->menu_item, 1));
+			accel_name = g_strdup(gtk_menu_item_get_nth_label_label(item->menu_item, 1));
 
 			if (accel_name != NULL)
 				g_hash_table_insert(*attributes,
