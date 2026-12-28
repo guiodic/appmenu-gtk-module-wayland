@@ -1,4 +1,4 @@
-# Experimental GTK4 global menu for Plasma Wayland
+# GTK4 global menu for Plasma Wayland
 
 Build in this directory with make, pkg-config, a C compiler and development
 files for gtk4 (Wayland enabled), wayland-client and dbusmenu-glib-0.4.
@@ -43,10 +43,10 @@ submenu-action entries and unresolved commands keep the local bar visible.
 KWin gives no acknowledgement that a panel displayed the menu. Set
 APPMENU4_HIDE=0 to keep the bar. No global installation is needed.
 
-GTK 4.18.6 scans immodules during initialization. In a private directory
-without giomodule.cache, GIO loads the module to discover extensions.
-It registers no IM and pins itself for the lifetime of the map hook.
-Use the private versioned install directory documented in the root README.
+GTK4 scans its immodules directory during initialization. GIO loads the
+module to discover extensions because it exports no query function.
+It registers no input method and pins itself for the lifetime of the map hook.
+The GTK_PATH examples above load the build directly without installation.
 
 The first mapped GtkPopoverMenuBar per window is exported on the session
 bus. Application models without a mapped bar are only logged. GtkMenuButton

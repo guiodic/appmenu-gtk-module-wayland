@@ -11,7 +11,7 @@ include(GNUInstallDirs)
 
 find_package(PkgConfig REQUIRED)
 option(BUILD_GTK3 "Build the GTK3 module" ON)
-option(BUILD_GTK4 "Build the experimental GTK4 module" OFF)
+option(BUILD_GTK4 "Build the GTK4 module" OFF)
 option(BUILD_TESTS "Build test applications" OFF)
 
 if(BUILD_GTK4)
