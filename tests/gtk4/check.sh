@@ -113,9 +113,9 @@ expect "Quick Print" enabled true
 call Event "$(item "Toggle Printing")" clicked '<0>' 0
 absent "Quick Print"
 call Event "$(item Undo)" clicked '<0>' 0
-expect Undo enabled false
+expect Undo enabled true
 call Event "$(item Redo)" clicked '<0>' 0
-expect Redo enabled false
+expect Redo enabled true
 expect Copy enabled false
 expect Cut enabled false
 call Event "$(item "Select All")" clicked '<0>' 0
@@ -124,7 +124,7 @@ expect Cut enabled true
 expect "Copy Selection" enabled true
 call Event "$(item Cut)" clicked '<0>' 0
 expect Undo enabled true
-expect Redo enabled false
+expect Redo enabled true
 expect "Select All" enabled false
 call Event "$(item Undo)" clicked '<0>' 0
 expect "Select All" enabled true

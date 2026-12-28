@@ -53,21 +53,16 @@ bus. Application models without a mapped bar are only logged. GtkMenuButton
 is ignored. Action state tracking covers win. and app. groups. Standard
 editing actions follow the focused widget. GtkTextView exposes undo/redo
 availability via its buffer. Single-line GtkText fields expose whether undo
-is enabled but keep the actual history private. If a global Undo or Redo
-request produces no change, the module disables that direction until the
-field changes. Ordinary edits disable Redo. Replay through the global menu
-or the field's GTK undo/redo shortcuts preserves possible redo history.
-Undo and Redo start disabled for empty fields with no observed edits.
-The module remembers whether a field changed before the first query, so
-undoing back to empty can still leave Redo available. History that predates
-module loading and the remaining depth after replay cannot be determined.
-The module records no text and never performs a speculative edit.
+is enabled but keep the actual history private. For visible text in an
+editable field with undo enabled, the module offers both commands. GTK
+decides whether there is anything to undo or redo when invoked.
 
 For widget action groups inserted after mapping, GTK resolves each action
 name and target in a popover that is never shown. The module watches the
 rows for availability and sensitivity changes. Duplicate labels are safe.
 This relies on GTK exposing actionable rows in its menu widget hierarchy.
-Unresolved commands without a shortcut keep the local bar available.
+Unresolved commands stay disabled and keep the local bar available, even
+when a matching shortcut exists.
 Command state follows the same GTK lookup as activation, including win.
 and app. actions shadowed by a group on the bar. The exporter checks the
 row layout and inspects the runtime types of
@@ -127,9 +122,10 @@ dialog. Some other demo commands intentionally display “not implemented”.
 
 Builder inserts a win group on a plain GtkWindow. GTK exposes no public
 getter for inserted groups. For parameterless win actions the exporter
-recognizes matching named key shortcuts on that window. GTK handles
-activation. This fallback cannot track enabled or toggle state directly.
-If GTK fails to resolve an activation, the local bar is restored.
+recognizes matching named key shortcuts on that window. The shortcut supplies
+display metadata only. The menu row determines availability and state.
+If a previously resolved action disappears and activation fails, the local
+bar is restored.
 
 ### Window lifetime regression
 

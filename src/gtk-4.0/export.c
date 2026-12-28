@@ -87,7 +87,6 @@ typedef struct {
     GWeakRef widget;
     char *name;
     GVariant *target;
-    gboolean fallback;
 } Action;
 
 static void free_action(gpointer data, GClosure *closure)
@@ -125,86 +124,6 @@ static GtkWidget *edit_target(GtkWindow *window, const char *name)
     return NULL;
 }
 
-/* GtkText exposes no history depths. Track changes even while unfocused. */
-typedef struct {
-    guint revision;
-    gboolean undo_empty, redo_empty, replaying;
-} History;
-
-/* GTK can also replay history through the field's own key bindings.
- * Check only the shortcut controller currently dispatching an event. */
-static gboolean history_shortcut(GtkText *text)
-{
-    g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(GTK_WIDGET(text));
-    for (guint i = 0; i < g_list_model_get_n_items(controllers); i++) {
-        g_autoptr(GtkEventController) controller = g_list_model_get_item(controllers, i);
-        if (!GTK_IS_SHORTCUT_CONTROLLER(controller)) continue;
-        GdkEvent *event = gtk_event_controller_get_current_event(controller);
-        if (!event || gdk_event_get_event_type(event) != GDK_KEY_PRESS) continue;
-        GListModel *keys = G_LIST_MODEL(controller);
-        for (guint j = 0; j < g_list_model_get_n_items(keys); j++) {
-            g_autoptr(GtkShortcut) key = g_list_model_get_item(keys, j);
-            GtkShortcutAction *action = gtk_shortcut_get_action(key);
-            if (!GTK_IS_NAMED_ACTION(action)) continue;
-            const char *name = gtk_named_action_get_action_name(GTK_NAMED_ACTION(action));
-            if ((g_str_equal(name, "text.undo") || g_str_equal(name, "text.redo")) &&
-                gtk_shortcut_trigger_trigger(gtk_shortcut_get_trigger(key), event, FALSE)
-                    == GDK_KEY_MATCH_EXACT)
-                return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-static void history_reset(GtkText *text, GParamSpec *property, History *history)
-{
-    history->revision++;
-    history->undo_empty = history->redo_empty = TRUE;
-}
-
-/* An empty field may already have undo or redo history when focus first
- * reaches it. Remember only whether a change preceded observation. */
-static gboolean note_text_change(GSignalInvocationHint *hint, guint n,
-                                 const GValue *values, gpointer data)
-{
-    GObject *field = g_value_get_object(values);
-    if (!GTK_IS_TEXT(field)) return TRUE;
-    History *history = g_object_get_data(field, KEY "-history");
-    if (!history) {
-        if (!g_object_get_data(field, KEY "-edited"))
-            g_object_set_data(field, KEY "-edited", GINT_TO_POINTER(1));
-        return TRUE;
-    }
-    history->revision++;
-    history->undo_empty = FALSE;
-    /* Ordinary edits discard the redo stack. Undo/redo themselves also
-     * emit changed, possibly more than once for the same operation. */
-    history->redo_empty = !history->replaying && !history_shortcut(GTK_TEXT(field));
-    return TRUE;
-}
-
-void watch_initial_edits(void)
-{
-    gpointer iface = g_type_default_interface_ref(GTK_TYPE_EDITABLE);
-    g_signal_add_emission_hook(g_signal_lookup("changed", GTK_TYPE_EDITABLE),
-                               0, note_text_change, NULL, NULL);
-    g_type_default_interface_unref(iface);
-}
-
-static History *text_history(GtkWidget *text)
-{
-    History *history = g_object_get_data(G_OBJECT(text), KEY "-history");
-    if (!history) {
-        history = g_new0(History, 1);
-        if (!gtk_text_get_text_length(GTK_TEXT(text)) &&
-            !g_object_get_data(G_OBJECT(text), KEY "-edited"))
-            history->undo_empty = history->redo_empty = TRUE;
-        g_object_set_data_full(G_OBJECT(text), KEY "-history", history, g_free);
-        g_signal_connect(text, "notify::enable-undo", G_CALLBACK(history_reset), history);
-    }
-    return history;
-}
-
 /* GtkText keeps its undo stack private. GtkTextView exposes its buffer
  * history, and individual text ranges may override the view's editability. */
 static gboolean edit_enabled(GtkWidget *w, const char *name)
@@ -235,12 +154,8 @@ static gboolean edit_enabled(GtkWidget *w, const char *name)
         GtkEditable *field = GTK_EDITABLE(w);
         editable = gtk_editable_get_editable(field);
         gboolean visible = !GTK_IS_TEXT(w) || gtk_text_get_visibility(GTK_TEXT(w));
-        if (g_str_has_prefix(name, "text.")) {
-            if (!visible || !editable || !gtk_editable_get_enable_undo(field)) return FALSE;
-            if (!GTK_IS_TEXT(w)) return TRUE;
-            History *history = text_history(w);
-            return g_str_equal(name, "text.undo") ? !history->undo_empty : !history->redo_empty;
-        }
+        if (g_str_has_prefix(name, "text."))
+            return visible && editable && gtk_editable_get_enable_undo(field);
         selection = visible && gtk_editable_get_selection_bounds(field, NULL, NULL);
         content = *gtk_editable_get_text(field) != 0;
         cut = selection && editable;
@@ -355,29 +270,10 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
     while (dbusmenu_menuitem_get_parent(root))
         root = dbusmenu_menuitem_get_parent(root);
     if (root != e->root) return;
-    GtkWidget *target = !a->target && editing_action(a->name)
-        ? edit_target(e->window, a->name) : widget;
-    if (!target || (!a->target && editing_action(a->name) && !edit_enabled(target, a->name))) return;
-    if (GTK_IS_TEXT(target) && !a->target && editing_action(a->name) &&
-        g_str_has_prefix(a->name, "text.")) {
-        g_autoptr(GtkWidget) field = g_object_ref(target);
-        History *history = text_history(field);
-        guint before = history->revision;
-        gboolean undo = g_str_equal(a->name, "text.undo");
-        gboolean replaying = history->replaying;
-        history->replaying = TRUE;
-        gtk_widget_activate_action_variant(field, a->name, NULL);
-        history->replaying = replaying;
-        if (before == history->revision) {
-            if (undo) history->undo_empty = TRUE;
-            else history->redo_empty = TRUE;
-            e = g_object_get_data(G_OBJECT(widget), KEY);
-            if (e && e->edit_watch) edits_changed(e->edit_watch);
-        }
-        return;
-    }
-    gboolean fallback = a->fallback;
-    if (!gtk_widget_activate_action_variant(target, a->name, a->target) && fallback &&
+    gboolean editing = !a->target && editing_action(a->name);
+    GtkWidget *target = editing ? edit_target(e->window, a->name) : widget;
+    if (editing && !edit_enabled(target, a->name)) return;
+    if (!gtk_widget_activate_action_variant(target, a->name, a->target) && !editing &&
         g_object_get_data(G_OBJECT(widget), KEY) == e) {
         /* The inserted action group may have gone away. */
         e->complete = FALSE;
@@ -809,14 +705,13 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
         return;
     }
 
-    gboolean has_shortcut = window_shortcut(e->window, item, a);
-    a->fallback = TRUE;
+    if (!window_shortcut(e->window, item, a))
+        shortcut(gtk_window_get_application(e->window), item, a);
     if (row) {
         probe_sensitive_changed(row, NULL, item);
         g_signal_connect_object(row, "notify::sensitive", G_CALLBACK(probe_sensitive_changed), item, 0);
         bind_probe_state(e, row, item);
-        if (!has_shortcut) shortcut(gtk_window_get_application(e->window), item, a);
-    } else if (!has_shortcut) {
+    } else {
         if (g_getenv("APPMENU4_DEBUG")) g_printerr("appmenu4 unresolved %s\n", name);
         g_signal_handlers_disconnect_by_func(item, activate, a);
         dbusmenu_menuitem_property_set_bool(item, "enabled", FALSE);
@@ -1131,13 +1026,10 @@ static void registrar_ready(GObject *bus, GAsyncResult *result, gpointer data)
     Registrar *r = g_object_get_data(G_OBJECT(token), KEY);
     if (!r) return;
     gboolean available = reply && registrar_has_api(reply);
-    if (available) {
-        /* Object registration can disappear without a name-owner change. */
-        r->attempts = 0;
-        r->timer = g_timeout_add_seconds(10, probe_registrar, r);
-    } else {
+    /* Plasma acquires the name before registering the object. Retry only
+     * during startup, then rely on the name watch for owner changes. */
+    if (!available && r->attempts < 6)
         r->timer = g_timeout_add(retry_delay(&r->attempts), probe_registrar, r);
-    }
     registrar_status(r, available);
 }
 
