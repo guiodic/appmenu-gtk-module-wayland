@@ -69,6 +69,37 @@ static void check_text_actions(void)
     g_assert_false(edit_enabled(text, "text.undo"));
 }
 
+static void check_edit_focus(void)
+{
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *text = gtk_text_new();
+    GtkWidget *view = gtk_text_view_new();
+    gtk_window_set_child(window, box);
+    gtk_box_append(GTK_BOX(box), text);
+    gtk_box_append(GTK_BOX(box), view);
+    gtk_window_present(window);
+    gtk_editable_set_text(GTK_EDITABLE(text), "sample");
+    gtk_window_set_focus(window, text);
+
+    EditState edits = { .window = window };
+    DbusmenuMenuitem *item = dbusmenu_menuitem_new();
+    edit_add(&edits, item, "selection.select-all");
+    edit_watch(&edits);
+    g_assert_true(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    gtk_window_set_focus(window, view);
+    g_assert_false(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    g_autoptr(GtkTextBuffer) buffer = gtk_text_buffer_new(NULL);
+    gtk_text_view_set_buffer(GTK_TEXT_VIEW(view), buffer);
+    gtk_text_buffer_set_text(buffer, "new buffer", -1);
+    g_assert_true(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    edit_clear(&edits);
+    gtk_text_buffer_set_text(buffer, "", -1);
+    g_assert_true(dbusmenu_menuitem_property_get_bool(item, "enabled"));
+    g_object_unref(item);
+    gtk_window_destroy(window);
+}
+
 /* Use the module's map hook and simulate only the KWin-dependent hide. */
 static void check_page_switch(void)
 {
@@ -405,6 +436,7 @@ int main(void)
 {
     gtk_init();
     check_text_actions();
+    check_edit_focus();
     check_page_switch();
     check_unresolved_shortcut();
     g_autoptr(GtkApplication) app = gtk_application_new(NULL, G_APPLICATION_NON_UNIQUE);

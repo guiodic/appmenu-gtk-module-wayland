@@ -1,4 +1,5 @@
 #include "export.h"
+#include "editing.h"
 #include "icons.h"
 #include "registrar.h"
 #include <gdk/wayland/gdkwayland.h>
@@ -20,11 +21,10 @@ typedef struct {
     IconLayout icons;
     Registrar *registrar;
     char *path;
-    GPtrArray *models, *edits, *submenus, *previous;
-    GObject *edit_watch;
+    GPtrArray *models, *submenus, *previous;
+    EditState editing;
     guint verify, retries, idle, global;
     gboolean hidden, complete;
-    GPtrArray *edit_filters;
     guint commands;
     gunichar last_key;
     guint next_match;
@@ -92,166 +92,6 @@ static void free_action(gpointer data, GClosure *closure)
     g_free(a);
 }
 
-/* Standard editing actions belong to the focused widget, not the menubar. */
-static gboolean editing_action(const char *name)
-{
-    static const char *const names[] = {
-        "text.undo", "text.redo", "clipboard.cut", "clipboard.copy",
-        "clipboard.paste", "selection.select-all", NULL
-    };
-    return g_strv_contains(names, name);
-}
-
-static GtkWidget *edit_target(GtkWindow *window, const char *name)
-{
-    for (GtkWidget *w = gtk_window_get_focus(window); w; w = gtk_widget_get_parent(w)) {
-        const char *action, *property;
-        GType owner;
-        const GVariantType *parameter;
-        for (guint i = 0; gtk_widget_class_query_action(GTK_WIDGET_GET_CLASS(w), i,
-                 &owner, &action, &parameter, &property); i++) {
-            if (!parameter && g_str_equal(action, name))
-                return gtk_widget_is_sensitive(w) ? w : NULL;
-        }
-    }
-    return NULL;
-}
-
-/* GtkText keeps its undo stack private. GtkTextView exposes its buffer
- * history, and individual text ranges may override the view's editability. */
-static gboolean edit_enabled(GtkWidget *w, const char *name)
-{
-    if (!w || !gtk_widget_is_sensitive(w)) return FALSE;
-    gboolean selection, content, editable, cut, paste;
-    if (GTK_IS_TEXT_VIEW(w)) {
-        GtkTextView *view = GTK_TEXT_VIEW(w);
-        GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
-        editable = gtk_text_view_get_editable(view);
-        if (g_str_equal(name, "text.undo"))
-            return editable && gtk_text_buffer_get_can_undo(buffer);
-        if (g_str_equal(name, "text.redo"))
-            return editable && gtk_text_buffer_get_can_redo(buffer);
-        GtkTextIter start, end, cursor;
-        selection = gtk_text_buffer_get_selection_bounds(buffer, &start, &end);
-        content = gtk_text_buffer_get_char_count(buffer) > 0;
-        gtk_text_buffer_get_iter_at_mark(buffer, &cursor, gtk_text_buffer_get_insert(buffer));
-        paste = gtk_text_iter_can_insert(&cursor, editable);
-        cut = FALSE;
-        if (g_str_equal(name, "clipboard.cut")) {
-            while (gtk_text_iter_compare(&start, &end) < 0) {
-                if (gtk_text_iter_editable(&start, editable)) return TRUE;
-                if (!gtk_text_iter_forward_to_tag_toggle(&start, NULL)) break;
-            }
-        }
-    } else if (GTK_IS_EDITABLE(w)) {
-        GtkEditable *field = GTK_EDITABLE(w);
-        editable = gtk_editable_get_editable(field);
-        gboolean visible = !GTK_IS_TEXT(w) || gtk_text_get_visibility(GTK_TEXT(w));
-        if (g_str_has_prefix(name, "text."))
-            return visible && editable && gtk_editable_get_enable_undo(field);
-        selection = visible && gtk_editable_get_selection_bounds(field, NULL, NULL);
-        content = *gtk_editable_get_text(field) != 0;
-        cut = selection && editable;
-        paste = editable;
-    } else {
-        return TRUE;
-    }
-    if (g_str_equal(name, "clipboard.copy")) return selection;
-    if (g_str_equal(name, "clipboard.cut")) return cut;
-    if (g_str_equal(name, "selection.select-all")) return content;
-    return paste && gdk_content_formats_contain_gtype(
-        gdk_clipboard_get_formats(gtk_widget_get_clipboard(w)), G_TYPE_STRING);
-}
-
-static void refresh_edits(Export *e)
-{
-    for (guint i = 0; i < e->edits->len; i++) {
-        DbusmenuMenuitem *item = e->edits->pdata[i];
-        const char *name = g_object_get_data(G_OBJECT(item), "appmenu4-edit");
-        dbusmenu_menuitem_property_set_bool(item, "enabled",
-            edit_enabled(edit_target(e->window, name), name));
-    }
-}
-
-static void schedule(Export *e);
-
-typedef struct {
-    gboolean disabled, hidden;
-    char name[];
-} EditFilter;
-
-static gboolean edit_hidden(Export *e, EditFilter *filter)
-{
-    GtkWidget *widget = edit_target(e->window, filter->name);
-    return !widget || (filter->disabled && !edit_enabled(widget, filter->name));
-}
-
-/* Typing should only replace the layout when visibility actually changes. */
-static void check_edit_filters(Export *e)
-{
-    for (guint i = 0; i < e->edit_filters->len; i++) {
-        EditFilter *filter = e->edit_filters->pdata[i];
-        if (filter->hidden != edit_hidden(e, filter)) {
-            schedule(e);
-            break;
-        }
-    }
-}
-
-static void edits_changed(GObject *watch)
-{
-    Export *e = g_object_get_data(watch, KEY);
-    check_edit_filters(e);
-    refresh_edits(e);
-}
-
-static void watch_edits(Export *e);
-
-static void editor_changed(Export *e)
-{
-    check_edit_filters(e);
-    watch_edits(e);
-}
-
-static void buffer_changed(GObject *watch)
-{
-    editor_changed(g_object_get_data(watch, KEY));
-}
-
-static void watch_edits(Export *e)
-{
-    /* A single lifetime object disconnects the old widget and buffer without
-     * retaining either of them when focus moves to another editor. */
-    g_clear_object(&e->edit_watch);
-    if (!e->edits->len && !e->edit_filters->len) return;
-    GObject *watch = e->edit_watch = g_object_new(G_TYPE_OBJECT, NULL);
-    g_object_set_data(watch, KEY, e);
-    for (GtkWidget *w = gtk_window_get_focus(e->window); w; w = gtk_widget_get_parent(w)) {
-        if (!GTK_IS_TEXT_VIEW(w) && !GTK_IS_EDITABLE(w)) continue;
-        const char *signals[] = {"notify::editable", "state-flags-changed",
-            "notify::cursor-position", "notify::selection-bound", "notify::visibility",
-            "notify::enable-undo", "notify::text"};
-        for (guint i = 0; i < G_N_ELEMENTS(signals); i++)
-            g_signal_connect_object(w, signals[i], G_CALLBACK(edits_changed), watch, G_CONNECT_SWAPPED);
-        if (GTK_IS_TEXT(w))
-            g_signal_connect_object(w, "changed", G_CALLBACK(edits_changed), watch,
-                                    G_CONNECT_SWAPPED | G_CONNECT_AFTER);
-        if (GTK_IS_TEXT_VIEW(w)) {
-            GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(w));
-            g_signal_connect_object(w, "notify::buffer", G_CALLBACK(buffer_changed), watch, G_CONNECT_SWAPPED);
-            const char *changes[] = {"notify::has-selection", "notify::cursor-position",
-                "notify::can-undo", "notify::can-redo", "changed", "apply-tag", "remove-tag"};
-            for (guint i = 0; i < G_N_ELEMENTS(changes); i++)
-                g_signal_connect_object(buffer, changes[i], G_CALLBACK(edits_changed),
-                                        watch, G_CONNECT_SWAPPED | G_CONNECT_AFTER);
-        }
-        break;
-    }
-    g_signal_connect_object(gtk_widget_get_clipboard(e->bar), "changed",
-                            G_CALLBACK(edits_changed), watch, G_CONNECT_SWAPPED);
-    refresh_edits(e);
-}
-
 static void visibility(Export *e);
 
 static void activate(DbusmenuMenuitem *item, guint time, Action *a)
@@ -276,8 +116,9 @@ static void activate(DbusmenuMenuitem *item, guint time, Action *a)
 
 static gboolean rebuild(gpointer data);
 
-static void schedule(Export *e)
+static void schedule(gpointer data)
 {
+    Export *e = data;
     if (!e->idle)
         e->idle = g_idle_add(rebuild, e);
 }
@@ -700,8 +541,7 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
     g_signal_connect_data(item, "item-activated", G_CALLBACK(activate), a, free_action, 0);
 
     if (!a->target && editing_action(name)) {
-        g_object_set_data_full(G_OBJECT(item), "appmenu4-edit", g_strdup(name), g_free);
-        g_ptr_array_add(e->edits, item);
+        edit_add(&e->editing, item, name);
         shortcut(gtk_window_get_application(e->window), item, a);
         return;
     }
@@ -741,14 +581,8 @@ static gboolean item_hidden(Export *e, GMenuModel *model, int index, const char 
 
     g_autoptr(GVariant) target = g_menu_model_get_item_attribute_value(
         model, index, G_MENU_ATTRIBUTE_TARGET, NULL);
-    if (editing_action(name) && !target) {
-        EditFilter *filter = g_malloc(sizeof *filter + strlen(name) + 1);
-        strcpy(filter->name, name);
-        filter->disabled = disabled;
-        filter->hidden = edit_hidden(e, filter);
-        g_ptr_array_add(e->edit_filters, filter);
-        return filter->hidden;
-    }
+    if (editing_action(name) && !target)
+        return edit_filter(&e->editing, name, disabled);
 
     if (row) {
         /* Only action-disabled changes the structure on sensitivity updates.
@@ -903,8 +737,7 @@ static gboolean rebuild(gpointer data)
         .theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(e->bar))
     };
     GMenuModel *model = gtk_popover_menu_bar_get_menu_model(GTK_POPOVER_MENU_BAR(e->bar));
-    g_ptr_array_set_size(e->edits, 0);
-    g_ptr_array_set_size(e->edit_filters, 0);
+    edit_clear(&e->editing);
     e->commands = 0;
     e->previous = e->submenus;
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
@@ -920,7 +753,7 @@ static gboolean rebuild(gpointer data)
         observe(e, G_OBJECT(rows), "items-changed");
     }
     if (!e->commands) e->complete = FALSE;
-    watch_edits(e);
+    edit_watch(&e->editing);
     dbusmenu_server_set_root(e->server, root);
     g_clear_object(&e->root);
     e->root = root;
@@ -1018,10 +851,8 @@ static void cleanup(gpointer data)
     if (e->registry) wl_registry_destroy(e->registry);
     g_signal_handlers_disconnect_by_data(e->window, e);
     g_signal_handlers_disconnect_by_data(e->bar, e);
-    g_clear_object(&e->edit_watch);
+    edit_clear(&e->editing);
     disconnect_models(e);
-    g_ptr_array_unref(e->edit_filters);
-    g_ptr_array_unref(e->edits);
     g_ptr_array_unref(e->models);
     g_object_set_data(G_OBJECT(e->window), KEY, NULL);
     if (gtk_event_controller_get_widget(e->keys) == GTK_WIDGET(e->window))
@@ -1149,9 +980,7 @@ void export_bar(GtkWindow *window, GtkWidget *bar)
     g_signal_connect(e->keys, "key-pressed", G_CALLBACK(mnemonic), e);
     gtk_widget_add_controller(GTK_WIDGET(window), g_object_ref(e->keys));
     e->submenus = g_ptr_array_new_with_free_func(free_submenu);
-    e->edit_filters = g_ptr_array_new_with_free_func(g_free);
-    e->edits = g_ptr_array_new();
-    g_signal_connect_swapped(window, "notify::focus-widget", G_CALLBACK(editor_changed), e);
+    e->editing = (EditState){ .window = window, .schedule = schedule, .data = e };
     e->models = g_ptr_array_new_with_free_func(g_object_unref);
     g_object_set_data(G_OBJECT(window), KEY, e);
     g_object_set_data_full(G_OBJECT(bar), KEY, e, cleanup);

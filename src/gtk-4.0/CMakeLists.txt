@@ -1,7 +1,7 @@
 pkg_check_modules(GTK4_DEPS REQUIRED IMPORTED_TARGET
     gtk4-wayland dbusmenu-glib-0.4 wayland-client)
 set(protocol_dir "${PROJECT_SOURCE_DIR}/wayland/generated")
-add_library(appmenu4 MODULE probe.c export.c icons.c registrar.c "${protocol_dir}/appmenu.c")
+add_library(appmenu4 MODULE probe.c editing.c export.c icons.c registrar.c "${protocol_dir}/appmenu.c")
 target_compile_features(appmenu4 PRIVATE c_std_11)
 target_include_directories(appmenu4 PRIVATE "${protocol_dir}")
 target_link_libraries(appmenu4 PRIVATE PkgConfig::GTK4_DEPS)
@@ -58,7 +58,7 @@ if(BUILD_TESTS)
     add_test(NAME gtk4-registrar COMMAND "${GTK4_DBUS_RUN_SESSION}" -- $<TARGET_FILE:appmenu4-registrar>)
     set_tests_properties(gtk4-registrar PROPERTIES TIMEOUT 20)
 
-    add_executable(appmenu4-export-state registrar.c "${test_dir}/export-state.c" "${protocol_dir}/appmenu.c")
+    add_executable(appmenu4-export-state editing.c registrar.c "${test_dir}/export-state.c" "${protocol_dir}/appmenu.c")
     target_include_directories(appmenu4-export-state PRIVATE "${protocol_dir}")
     target_link_libraries(appmenu4-export-state PRIVATE PkgConfig::GTK4_DEPS)
     add_test(NAME gtk4-export-state COMMAND "${GTK4_DBUS_RUN_SESSION}" --
