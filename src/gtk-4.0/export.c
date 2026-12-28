@@ -165,7 +165,7 @@ static gboolean set_shortcut(DbusmenuMenuitem *item, guint key, GdkModifierType 
 
 static void shortcut(GtkApplication *app, DbusmenuMenuitem *item, Action *a)
 {
-    if (!app) return;
+    if (!app || !g_action_name_is_valid(a->name)) return;
     g_autofree char *detail = g_action_print_detailed_name(a->name, a->target);
     g_auto(GStrv) accels = gtk_application_get_accels_for_action(app, detail);
     for (int i = 0; accels && accels[i]; i++) {
