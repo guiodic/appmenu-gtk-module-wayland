@@ -88,6 +88,39 @@ If GTK3 menus never appear, check that `GTK_MODULES` includes
 `appmenu-gtk-module-wayland`. See [GTK3 session setup and settings](docs/packaging.md#gtk3-session-setup)
 for the optional systemd user service and per-application exclusions.
 
+### Per-application exceptions (GTK3 only)
+
+Use `blacklist` to disable the module for specific programs. Use `whitelist`
+to override both your exclusions and the [built-in list](src/blacklist.c).
+It cannot override `UBUNTU_MENUPROXY=0`.
+
+Check your current lists first. Each `set` replaces the entire list, so
+include any entries you want to keep.
+
+```sh
+gsettings get org.appmenu.gtk-module.wayland blacklist
+gsettings get org.appmenu.gtk-module.wayland whitelist
+```
+
+For example, to add Mousepad and Geany to the default list and override the built-in
+exclusion for Emacs, run the following commands.
+
+```sh
+gsettings set org.appmenu.gtk-module.wayland blacklist "['anjuta', 'freeciv', 'freeciv-gtk3', 'glade', 'gwyddion', 'mousepad', 'geany']"
+gsettings set org.appmenu.gtk-module.wayland whitelist "['emacs']"
+```
+
+Use the exact, case-sensitive program name reported by GLib
+(`g_get_prgname()`), usually the executable name without its path.
+Restart affected applications after changing either list.
+
+To clear all custom exceptions and restore the GSettings defaults, run
+
+```sh
+gsettings reset org.appmenu.gtk-module.wayland blacklist
+gsettings reset org.appmenu.gtk-module.wayland whitelist
+```
+
 ## For distributions
 
 Use CMake for packages that include GTK4. Choose the flags below to make
