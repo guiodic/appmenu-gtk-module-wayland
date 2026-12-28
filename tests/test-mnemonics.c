@@ -450,6 +450,49 @@ static void test_parse_failure(void)
     drain();
 }
 
+static void application_settings_changed(GtkSettings *settings, GParamSpec *pspec, GtkWidget *widget)
+{
+    (void)settings;
+    (void)pspec;
+    gtk_widget_queue_resize(widget);
+}
+
+static void test_bar_reuse(void)
+{
+    ensure_test_hooks();
+    GtkWidget *first = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(first), box);
+    GtkWidget *menubar = g_object_ref(append_bar(box));
+    GtkSettings *settings = gtk_widget_get_settings(menubar);
+    gulong handler = g_signal_connect(settings, "notify::gtk-shell-shows-menubar",
+                                     G_CALLBACK(application_settings_changed), menubar);
+    gtk_widget_show_all(first);
+    assert_export(first, menubar);
+    MenuShellData *shell = gtk_menu_shell_peek_menu_shell_data(GTK_MENU_SHELL(menubar));
+
+    /* Exercise teardown after the window has already dropped its data. */
+    g_object_set_qdata(G_OBJECT(first), appmenu_gtk_wayland_window_data_quark(), NULL);
+    gtk_container_remove(GTK_CONTAINER(box), menubar);
+    g_assert_true(g_signal_handler_is_connected(settings, handler));
+    g_assert_null(shell->window);
+    g_assert_null(shell->server);
+    gtk_widget_destroy(first);
+
+    GtkWidget *second = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_container_add(GTK_CONTAINER(second), menubar);
+    gtk_widget_show_all(second);
+    assert_export(second, menubar);
+    g_assert_true(shell->window == GTK_WINDOW(second));
+    gtk_container_remove(GTK_CONTAINER(second), menubar);
+    g_assert_null(shell->window);
+    assert_export(second, NULL);
+    g_signal_handler_disconnect(settings, handler);
+    gtk_widget_destroy(second);
+    g_object_unref(menubar);
+    drain();
+}
+
 static void test_export_lifecycle(void)
 {
     name("RequestName", "org.kde.kappmenuview");
@@ -728,7 +771,12 @@ static void test_slow_bus_cancellation(void)
     GtkWidget *second = append_bar(box);
     g_assert_true(g_cancellable_is_cancelled(original));
     g_object_unref(original);
-    gtk_widget_destroy(second);
+    MenuShellData *shell = gtk_menu_shell_peek_menu_shell_data(GTK_MENU_SHELL(second));
+    g_assert_nonnull(shell->pending_root);
+    g_object_ref(second);
+    gtk_container_remove(GTK_CONTAINER(box), second);
+    g_assert_null(shell->pending_root);
+    g_object_unref(second);
     delay_session_bus = FALSE;
     complete_delayed_requests();
     assert_export(test_window, first);
@@ -971,6 +1019,7 @@ int main(int argc, char **argv)
     g_test_add_func("/appmenu/mnemonics", test_mnemonics);
     g_test_add_func("/appmenu/viewer-settings", test_viewer_settings);
     g_test_add_func("/appmenu/export-lifecycle", test_export_lifecycle);
+    g_test_add_func("/appmenu/bar-reuse", test_bar_reuse);
     g_test_add_func("/appmenu/parse-failure", test_parse_failure);
     g_test_add_func("/appmenu/initial-bus-failure", test_initial_bus_failure);
     g_test_add_func("/appmenu/slow-bus-cancellation", test_slow_bus_cancellation);
