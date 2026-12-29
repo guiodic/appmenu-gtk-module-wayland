@@ -20,6 +20,7 @@ the window. The module does not turn it into a menu bar.
 
 1. Install the module for your application’s GTK version from your distribution,
    if available, or [build it from source](#building-from-source).
+   On Arch Linux and derivatives, install [appmenu-gtk-module-wayland](https://aur.archlinux.org/packages/appmenu-gtk-module-wayland) from the AUR. 
 2. Add **Global Menu** to a Plasma panel or use a [compatible window decoration](https://github.com/guiodic/material-decoration).
 3. For GTK3, sign out and back in so the session picks up the module.
    For GTK4, quit and reopen the application.
