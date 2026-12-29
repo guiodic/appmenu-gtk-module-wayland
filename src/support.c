@@ -125,6 +125,9 @@ G_GNUC_INTERNAL bool gtk_widget_shell_shows_menubar(GtkWidget *widget)
 	GSettings *module_settings = appmenu_settings();
 	if (module_settings != NULL && g_settings_get_boolean(module_settings, INNER_MENU_KEY))
 		return false;
+	/* Keep the local bar during bus retries, but avoid flashing it on startup. */
+	if (watcher_retry_delay != 0)
+		return false;
 	if (appmenu_registrar_present())
 		return true;
 #ifdef GDK_WINDOWING_WAYLAND
@@ -209,7 +212,6 @@ static void clear_name_watchers(void)
 	g_signal_handlers_disconnect_by_func(session_bus, on_bus_closed, NULL);
 	g_clear_object(&session_bus);
 	appmenu_bus_changed();
-	gtk_module_notify_menu_state();
 }
 
 static void on_name_appeared(GDBusConnection *connection, const char *name, const char *name_owner,
@@ -247,6 +249,8 @@ static void schedule_watcher_retry(void)
 		guint delay = MAX(watcher_retry_delay, 1);
 		watcher_retry_delay = MIN(delay * 2, 30);
 		watcher_retry_id = g_timeout_add_seconds(delay, retry_name_watchers, NULL);
+		if (delay == 1)
+			gtk_module_notify_menu_state();
 	}
 }
 
@@ -266,6 +270,7 @@ static void watcher_bus_ready(GObject *source, GAsyncResult *result, gpointer un
 	}
 	else
 	{
+		gboolean recovering = watcher_retry_delay != 0;
 		watcher_retry_delay = 0;
 		for (guint i = 0; i < G_N_ELEMENTS(WATCHED_NAMES); i++)
 			watcher_ids[i] = g_bus_watch_name_on_connection(connection, WATCHED_NAMES[i],
@@ -273,6 +278,8 @@ static void watcher_bus_ready(GObject *source, GAsyncResult *result, gpointer un
 			    GUINT_TO_POINTER(i), NULL);
 		session_bus = g_steal_pointer(&connection);
 		appmenu_bus_changed();
+		if (recovering)
+			gtk_module_notify_menu_state();
 	}
 	g_clear_object(&connection);
 	g_clear_error(&error);

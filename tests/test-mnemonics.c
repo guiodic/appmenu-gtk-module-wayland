@@ -569,13 +569,19 @@ static void test_initial_bus_failure(void)
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(test_window), box);
     GtkWidget *menubar = append_bar(box);
+    GtkSettings *settings = gtk_widget_get_settings(menubar);
+    gboolean previous;
+    g_object_get(settings, "gtk-shell-shows-menubar", &previous, NULL);
+    g_object_set(settings, "gtk-shell-shows-menubar", TRUE, NULL);
     gtk_widget_show_all(test_window);
+    g_assert_true(gtk_widget_shell_shows_menubar(menubar));
     WindowData *data = gtk_window_peek_window_data(GTK_WINDOW(test_window));
     g_assert_nonnull(data);
     g_assert_null(gtk_menu_shell_get_menu_shell_data(GTK_MENU_SHELL(menubar))->server);
     g_assert_nonnull(gtk_menu_shell_get_menu_shell_data(GTK_MENU_SHELL(menubar))->pending_root);
     drain();
     assert_export(test_window, NULL);
+    g_assert_cmpint(gtk_widget_get_allocated_height(menubar), >, 1);
     g_assert_cmpuint(watcher_retry_id, !=, 0);
     guint before = bus_requests;
     for (guint next = 2; next <= 32; next *= 2) {
@@ -594,6 +600,8 @@ static void test_initial_bus_failure(void)
     g_assert_cmpuint(watcher_retry_delay, ==, 0);
     /* No realize, connect, or explicit update after the bus becomes available. */
     assert_export(test_window, menubar);
+    g_assert_cmpint(gtk_widget_get_allocated_height(menubar), <=, 1);
+    g_object_set(settings, "gtk-shell-shows-menubar", previous, NULL);
     gtk_widget_destroy(test_window);
     drain();
 }
