@@ -472,11 +472,36 @@ int main(void)
 
     g_autoptr(GSimpleAction) test = g_simple_action_new("test", NULL);
     g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(test));
+    gtk_application_set_accels_for_action(app, "app.test", (const char *[]){ "<Control>s", NULL });
     g_menu_append(empty, "Loaded", "app.test");
     wait_for_idle();
     Export *e = exports[0];
     while (!e->registrar || !exports[1]->registrar) g_main_context_iteration(NULL, TRUE);
     g_assert_true(e->registrar == exports[1]->registrar);
+    const char *keys[] = { "s", "j", NULL, "p" };
+    int shortcut_id = 0;
+    for (guint i = 0; i < G_N_ELEMENTS(keys); i++) {
+        if (i) {
+            g_autofree char *accel = keys[i] ? g_strconcat("<Control>", keys[i], NULL) : NULL;
+            gtk_application_set_accels_for_action(app, "app.test", (const char *[]){ accel, NULL });
+            wait_for_idle();
+        }
+        DbusmenuMenuitem *file = dbusmenu_menuitem_get_children(e->root)->data;
+        DbusmenuMenuitem *loaded = dbusmenu_menuitem_get_children(file)->data;
+        if (!i) shortcut_id = dbusmenu_menuitem_get_id(loaded);
+        g_assert_cmpint(dbusmenu_menuitem_get_id(loaded), ==, shortcut_id);
+        GVariant *shortcut = dbusmenu_menuitem_property_get_variant(loaded, "shortcut");
+        if (keys[i]) {
+            g_assert_nonnull(shortcut);
+            g_autoptr(GVariant) chord = g_variant_get_child_value(shortcut, 0);
+            g_auto(GStrv) parts = g_variant_dup_strv(chord, NULL);
+            const char *expected[] = { "Control", keys[i], NULL };
+            g_assert_cmpstrv(parts, expected);
+        } else {
+            g_assert_null(shortcut);
+        }
+    }
+
     /* Unrelated actions must preserve the exported tree and item IDs. */
     DbusmenuMenuitem *original = g_object_ref(e->root);
     g_autoptr(GSimpleAction) other = g_simple_action_new("other", NULL);

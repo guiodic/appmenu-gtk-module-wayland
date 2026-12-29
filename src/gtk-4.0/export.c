@@ -163,16 +163,34 @@ static gboolean set_shortcut(DbusmenuMenuitem *item, guint key, GdkModifierType 
     return TRUE;
 }
 
-static void shortcut(GtkApplication *app, DbusmenuMenuitem *item, Action *a)
+static void shortcut(GtkApplication *app, DbusmenuMenuitem *item, const char *detail)
 {
-    if (!app || !g_action_name_is_valid(a->name)) return;
-    g_autofree char *detail = g_action_print_detailed_name(a->name, a->target);
     g_auto(GStrv) accels = gtk_application_get_accels_for_action(app, detail);
     for (int i = 0; accels && accels[i]; i++) {
         guint key;
         GdkModifierType mods;
         if (!gtk_accelerator_parse(accels[i], &key, &mods)) continue;
-        if (set_shortcut(item, key, mods)) break;
+        if (set_shortcut(item, key, mods)) return;
+    }
+    dbusmenu_menuitem_property_remove(item, "shortcut");
+}
+
+static void probe_accel_changed(GtkWidget *row, GParamSpec *spec, DbusmenuMenuitem *item)
+{
+    GtkRoot *root = gtk_widget_get_root(row);
+    if (!GTK_IS_WINDOW(root)) return;
+    GtkApplication *app = gtk_window_get_application(GTK_WINDOW(root));
+    if (app) shortcut(app, item, g_object_get_data(G_OBJECT(item), "appmenu-action"));
+}
+
+static void bind_shortcut(GtkApplication *app, DbusmenuMenuitem *item, Action *a, GtkWidget *row)
+{
+    if (!app || !g_action_name_is_valid(a->name)) return;
+    g_autofree char *detail = g_action_print_detailed_name(a->name, a->target);
+    shortcut(app, item, detail);
+    if (row) {
+        g_object_set_data_full(G_OBJECT(item), "appmenu-action", g_steal_pointer(&detail), g_free);
+        g_signal_connect_object(row, "notify::accel", G_CALLBACK(probe_accel_changed), item, 0);
     }
 }
 
@@ -549,12 +567,12 @@ static void bind_action(Export *e, DbusmenuMenuitem *item, GMenuModel *model,
 
     if (!a->target && editing_action(name)) {
         edit_add(&e->editing, item, name);
-        shortcut(gtk_window_get_application(e->window), item, a);
+        bind_shortcut(gtk_window_get_application(e->window), item, a, NULL);
         return;
     }
 
     if (!window_shortcut(e->window, item, a))
-        shortcut(gtk_window_get_application(e->window), item, a);
+        bind_shortcut(gtk_window_get_application(e->window), item, a, row);
     if (row) {
         probe_sensitive_changed(row, NULL, item);
         g_signal_connect_object(row, "notify::sensitive", G_CALLBACK(probe_sensitive_changed), item, 0);
