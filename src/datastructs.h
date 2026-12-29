@@ -36,6 +36,7 @@ G_GNUC_INTERNAL WindowData *window_data_copy(WindowData *source);
 G_GNUC_INTERNAL WindowData *gtk_window_get_window_data(GtkWindow *window);
 G_GNUC_INTERNAL WindowData *gtk_window_peek_window_data(GtkWindow *window);
 G_GNUC_INTERNAL void appmenu_bus_changed(void);
+G_GNUC_INTERNAL void gtk_window_realize_hidden_menubar(GtkWindow *window);
 G_GNUC_INTERNAL void gtk_window_republish_appmenu(GtkWindow *window);
 G_GNUC_INTERNAL void window_data_free(gpointer data);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(WindowData, window_data_free);

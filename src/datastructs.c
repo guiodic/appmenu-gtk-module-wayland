@@ -195,6 +195,31 @@ static void free_weak_ref(gpointer user_data)
 	g_free(user_data);
 }
 
+static void find_hidden_menubar(GtkWidget *widget, gpointer user_data)
+{
+	GtkWidget **bar = user_data;
+	if (*bar != NULL || !gtk_widget_get_child_visible(widget))
+		return;
+
+	if (GTK_IS_MENU_BAR(widget) && !gtk_widget_get_visible(widget))
+		*bar = widget;
+	else if (GTK_IS_CONTAINER(widget) && gtk_widget_get_mapped(widget))
+		gtk_container_foreach(GTK_CONTAINER(widget), find_hidden_menubar, bar);
+}
+
+G_GNUC_INTERNAL void gtk_window_realize_hidden_menubar(GtkWindow *window)
+{
+	WindowData *data = gtk_window_peek_window_data(window);
+	if ((data != NULL && data->menus != NULL) || gtk_window_get_window_type(window) != GTK_WINDOW_TOPLEVEL)
+		return;
+
+	/* Use the normal realize hook without showing the application's local bar. */
+	GtkWidget *bar = NULL;
+	gtk_container_foreach(GTK_CONTAINER(window), find_hidden_menubar, &bar);
+	if (bar != NULL)
+		gtk_widget_realize(bar);
+}
+
 G_GNUC_INTERNAL void gtk_window_republish_appmenu(GtkWindow *window)
 {
 	WindowData *data = gtk_window_peek_window_data(window);
