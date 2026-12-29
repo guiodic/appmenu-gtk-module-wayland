@@ -449,6 +449,18 @@ static void fix_dbusmenu(GtkWidget *widget, gpointer user_data)
 	}
 }
 
+/* libdbusmenu updates replacements but leaves the last shortcut on removal. */
+static void on_accel_closures_changed(GtkWidget *widget, DbusmenuMenuitem *item)
+{
+	GList *closures = gtk_widget_list_accel_closures(widget);
+	if (closures == NULL)
+	{
+		dbusmenu_menuitem_property_remove(item, DBUSMENU_MENUITEM_PROP_SHORTCUT);
+		fix_dbusmenu_accelerator(GTK_MENU_ITEM(widget), item);
+	}
+	g_list_free(closures);
+}
+
 static void fix_dbusmenu_accelerator(GtkMenuItem *menu_item, DbusmenuMenuitem *item)
 {
 	guint accel_key = 0;
@@ -458,6 +470,10 @@ static void fix_dbusmenu_accelerator(GtkMenuItem *menu_item, DbusmenuMenuitem *i
 	if (GTK_IS_ACCEL_LABEL(accel_label))
 	{
 		gtk_accel_label_get_accel(accel_label, &accel_key, &accel_mods);
+		if (!g_signal_handler_find(menu_item, G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
+		                           0, 0, NULL, on_accel_closures_changed, item))
+			g_signal_connect_object(menu_item, "accel-closures-changed",
+			                        G_CALLBACK(on_accel_closures_changed), item, 0);
 	}
 
 	if (accel_key != 0)
