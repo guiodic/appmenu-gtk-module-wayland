@@ -37,11 +37,7 @@
 DbusmenuMenuitem *dbusmenu_gtk_parse_get_cached_item(GtkWidget *widget);
 
 G_GNUC_INTERNAL G_DEFINE_QUARK(appmenu_gtk_wayland_window_data, appmenu_gtk_wayland_window_data);
-G_DEFINE_BOXED_TYPE(WindowData, appmenu_gtk_wayland_window_data, (GBoxedCopyFunc)window_data_copy,
-                    (GBoxedFreeFunc)window_data_free);
 G_GNUC_INTERNAL G_DEFINE_QUARK(appmenu_gtk_wayland_menu_shell_data, appmenu_gtk_wayland_menu_shell_data);
-G_DEFINE_BOXED_TYPE(MenuShellData, appmenu_gtk_wayland_menu_shell_data, (GBoxedCopyFunc)menu_shell_data_copy,
-                    (GBoxedFreeFunc)menu_shell_data_free);
 
 G_GNUC_INTERNAL WindowData *window_data_new(void)
 {
@@ -72,16 +68,6 @@ G_GNUC_INTERNAL void window_data_free(gpointer data)
 	}
 }
 
-G_GNUC_INTERNAL WindowData *window_data_copy(WindowData *source)
-{
-	WindowData *ret = window_data_new();
-
-	if (source->menus != NULL)
-		ret->menus = g_slist_copy_deep(source->menus, (GCopyFunc)g_object_ref, NULL);
-
-	return ret;
-}
-
 G_GNUC_INTERNAL MenuShellData *menu_shell_data_new(void)
 {
 	return g_slice_new0(MenuShellData);
@@ -92,32 +78,15 @@ G_GNUC_INTERNAL void menu_shell_data_free(gpointer data)
 	MenuShellData *menu_shell_data = data;
 	if (menu_shell_data != NULL)
 	{
-		if (menu_shell_data->server != NULL)
-		{
-			DbusmenuServer *server = menu_shell_data->server;
-			menu_shell_data->server = NULL;
-			g_object_unref(server);
-		}
+		g_clear_object(&menu_shell_data->server);
 		g_clear_object(&menu_shell_data->pending_root);
 		g_slice_free(MenuShellData, menu_shell_data);
 	}
 }
 
-G_GNUC_INTERNAL MenuShellData *menu_shell_data_copy(MenuShellData *source)
-{
-	MenuShellData *ret = menu_shell_data_new();
-	ret->window        = source->window;
-	return ret;
-}
-
-G_GNUC_INTERNAL bool menu_shell_data_has_window(MenuShellData *source)
-{
-	return source->window != NULL;
-}
-
 G_GNUC_INTERNAL GtkWindow *menu_shell_data_get_window(MenuShellData *source)
 {
-	return source->window;
+	return source != NULL ? source->window : NULL;
 }
 
 G_GNUC_INTERNAL MenuShellData *gtk_menu_shell_peek_menu_shell_data(GtkMenuShell *menu_shell)
