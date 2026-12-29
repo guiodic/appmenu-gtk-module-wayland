@@ -39,7 +39,7 @@ packages for the modules you want to build.
 | :--- | :--- | :--- |
 | Both | `dbusmenu-glib-0.4`, `wayland-client` |  |
 | GTK3 | `gtk+-3.0`, `dbusmenu-gtk3-0.4`, `x11` | Enabled |
-| GTK4 | `gtk4-wayland` | Enabled when detected |
+| GTK4 | `gtk4-wayland` | Enabled |
 
 Both modules require `glib-compile-schemas` on the build machine.
 
@@ -151,12 +151,12 @@ gsettings reset org.appmenu.gtk-module.wayland whitelist
 
 ## For distributions
 
-Use CMake for packages that include GTK4. Choose the flags below to make
-the package contents independent of automatic detection.
+Use CMake for packages that include GTK4. Use the flags below to select
+which modules to build.
 
 | Package contents | CMake flags |
 | :--- | :--- |
-| GTK3 and GTK4 | `-DBUILD_GTK4=ON` |
+| GTK3 and GTK4 | Default |
 | GTK3 only | `-DBUILD_GTK4=OFF` |
 | GTK4 only | `-DBUILD_GTK3=OFF -DBUILD_GTK4=ON` |
 

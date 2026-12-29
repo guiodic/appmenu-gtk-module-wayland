@@ -11,7 +11,7 @@ include(GNUInstallDirs)
 
 find_package(PkgConfig REQUIRED)
 option(BUILD_GTK3 "Build the GTK3 module" ON)
-set(BUILD_GTK4 AUTO CACHE STRING "Build the GTK4 module (AUTO, ON or OFF)")
+set(BUILD_GTK4 ON CACHE STRING "Build the GTK4 module (AUTO, ON or OFF)")
 set_property(CACHE BUILD_GTK4 PROPERTY STRINGS AUTO ON OFF)
 option(BUILD_TESTS "Build test applications" OFF)
 

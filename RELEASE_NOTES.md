@@ -33,8 +33,8 @@ the change.
 
 ## Building and packaging
 
-CMake builds GTK3 by default and adds GTK4 when pkg-config finds
-`gtk4-wayland`. Use `-DBUILD_GTK4=OFF` to build only GTK3.
+CMake builds both modules by default. Use `-DBUILD_GTK4=OFF` for GTK3 alone
+or `-DBUILD_GTK4=AUTO` to build GTK4 only when pkg-config finds `gtk4-wayland`.
 GTK4 loads the installed module from its standard immodules directory.
 GTK4 requires no session script or changes to the input method.
 
