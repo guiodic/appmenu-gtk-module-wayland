@@ -466,14 +466,15 @@ static void fix_dbusmenu_accelerator(GtkMenuItem *menu_item, DbusmenuMenuitem *i
 	guint accel_key = 0;
 	GdkModifierType accel_mods = 0;
 
+	if (!g_signal_handler_find(menu_item, G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
+	                           0, 0, NULL, on_accel_closures_changed, item))
+		g_signal_connect_object(menu_item, "accel-closures-changed",
+		                        G_CALLBACK(on_accel_closures_changed), item, 0);
+
 	GtkAccelLabel* accel_label = gtk_menu_item_get_nth_accel_label(menu_item, 0);
 	if (GTK_IS_ACCEL_LABEL(accel_label))
 	{
 		gtk_accel_label_get_accel(accel_label, &accel_key, &accel_mods);
-		if (!g_signal_handler_find(menu_item, G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
-		                           0, 0, NULL, on_accel_closures_changed, item))
-			g_signal_connect_object(menu_item, "accel-closures-changed",
-			                        G_CALLBACK(on_accel_closures_changed), item, 0);
 	}
 
 	if (accel_key != 0)
