@@ -84,22 +84,7 @@ setting takes precedence for that process.
 gsettings set org.appmenu.gtk4-module.wayland always-show-inner-menu true
 ```
 
-To exclude specific programs from GTK4 menu export, use the exact GLib
-program name (`g_get_prgname()`) and restart the application. This can differ
-from the executable name. The list is empty by default. Each
-`set` replaces the entire list. For example, to exclude HandBrake, run
-
-```sh
-gsettings get org.appmenu.gtk4-module.wayland blacklist
-gsettings set org.appmenu.gtk4-module.wayland blacklist "['fr.handbrake.ghb']"
-```
-
-Reset either preference independently of GTK3.
-
-```sh
-gsettings reset org.appmenu.gtk4-module.wayland blacklist
-gsettings reset org.appmenu.gtk4-module.wayland always-show-inner-menu
-```
+To restore the default, replace `set` with `reset` and omit `true`.
 
 ### GTK3
 
@@ -116,14 +101,36 @@ If GTK3 menus never appear, check that `GTK_MODULES` includes
 `appmenu-gtk-module-wayland`. See [GTK3 session setup and settings](docs/packaging.md#gtk3-session-setup)
 for the optional systemd user service and per-application exclusions.
 
-### Per-application exceptions (GTK3 only)
+### Per-application exceptions
 
-Use `blacklist` to disable the module for specific programs. Use `whitelist`
-to override both your exclusions and the [built-in list](src/blacklist.c).
+GTK4 and GTK3 each have a separate `blacklist` for disabling menu export.
+Both use the exact, case-sensitive GLib program name (`g_get_prgname()`),
+which can differ from the executable name.
+
+Check the current list before editing it. Each `set` replaces the entire
+list, so include any entries you want to keep. Restart affected applications
+after changing a list.
+
+#### GTK4 exceptions
+
+The GTK4 blacklist is empty by default. To exclude HandBrake, run
+
+```sh
+gsettings get org.appmenu.gtk4-module.wayland blacklist
+gsettings set org.appmenu.gtk4-module.wayland blacklist "['fr.handbrake.ghb']"
+```
+
+To restore the default list, run
+
+```sh
+gsettings reset org.appmenu.gtk4-module.wayland blacklist
+```
+
+#### GTK3 exceptions
+
+GTK3 also provides a `whitelist` that overrides both the configured
+`blacklist` and the [built-in exclusions](src/blacklist.c).
 It cannot override `UBUNTU_MENUPROXY=0`.
-
-Check your current lists first. Each `set` replaces the entire list, so
-include any entries you want to keep.
 
 ```sh
 gsettings get org.appmenu.gtk-module.wayland blacklist
@@ -137,10 +144,6 @@ exclusion for Emacs, run the following commands.
 gsettings set org.appmenu.gtk-module.wayland blacklist "['anjuta', 'freeciv', 'freeciv-gtk3', 'glade', 'gwyddion', 'mousepad', 'geany']"
 gsettings set org.appmenu.gtk-module.wayland whitelist "['emacs']"
 ```
-
-Use the exact, case-sensitive program name reported by GLib
-(`g_get_prgname()`), usually the executable name without its path.
-Restart affected applications after changing either list.
 
 To clear all custom exceptions and restore the GSettings defaults, run
 
