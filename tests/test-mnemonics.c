@@ -497,6 +497,50 @@ static void test_bar_reuse(void)
     drain();
 }
 
+static void test_hidden_menubar(void)
+{
+    ensure_test_hooks();
+    GtkWidget *owner = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(owner), box);
+    GtkWidget *inactive = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(box), inactive);
+    GtkWidget *unused = append_bar(inactive);
+    gtk_widget_hide(unused);
+    GtkWidget *menubar = append_bar(box);
+    gtk_widget_hide(menubar);
+    GtkWidget *command = gtk_menu_item_new_with_label("Open");
+    g_signal_connect(command, "activate", G_CALLBACK(activated), NULL);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menubar), command);
+    gtk_widget_show(command);
+    gtk_widget_show(box);
+    gtk_widget_show(owner);
+    assert_export(owner, menubar);
+    g_assert_false(gtk_widget_get_realized(unused));
+    g_assert_false(gtk_widget_get_visible(menubar));
+    g_assert_false(gtk_widget_get_mapped(menubar));
+
+    DbusmenuMenuitem *item = dbusmenu_gtk_parse_get_cached_item(command);
+    g_assert_nonnull(item);
+    guint before = activations;
+    dbusmenu_menuitem_handle_event(item, "clicked", NULL, GDK_CURRENT_TIME);
+    drain();
+    g_assert_cmpuint(activations, ==, before + 1);
+    gtk_widget_destroy(menubar);
+    drain();
+    assert_export(owner, NULL);
+
+    /* A hidden bar must not displace an existing export on remap. */
+    gtk_widget_hide(owner);
+    gtk_widget_show(inactive);
+    GtkWidget *visible = append_bar(box);
+    gtk_widget_show(owner);
+    assert_export(owner, visible);
+    g_assert_false(gtk_widget_get_realized(unused));
+    gtk_widget_destroy(owner);
+    drain();
+}
+
 static void test_export_lifecycle(void)
 {
     name("RequestName", "org.kde.kappmenuview");
@@ -1173,6 +1217,7 @@ int main(int argc, char **argv)
     g_test_add_func("/appmenu/duplicate-mnemonics", test_duplicate_mnemonics);
     g_test_add_func("/appmenu/mnemonics", test_mnemonics);
     g_test_add_func("/appmenu/viewer-settings", test_viewer_settings);
+    g_test_add_func("/appmenu/hidden-menubar", test_hidden_menubar);
     g_test_add_func("/appmenu/export-lifecycle", test_export_lifecycle);
     g_test_add_func("/appmenu/bar-reuse", test_bar_reuse);
     g_test_add_func("/appmenu/parse-failure", test_parse_failure);
