@@ -268,15 +268,12 @@ static void hijacked_menu_bar_realize(GtkWidget *widget)
 
 static void hijacked_menu_bar_unrealize(GtkWidget *widget)
 {
-	MenuShellData *menu_shell_data;
-
-	menu_shell_data = gtk_menu_shell_peek_menu_shell_data((GtkMenuShell *)widget);
-
 	gtk_widget_disconnect_settings(widget);
 
-	if (menu_shell_data != NULL && menu_shell_data_has_window(menu_shell_data))
-		gtk_window_disconnect_menu_shell(menu_shell_data_get_window(menu_shell_data),
-		                                 (GtkMenuShell *)widget);
+	GtkMenuShell *shell = GTK_MENU_SHELL(widget);
+	GtkWindow *window = menu_shell_data_get_window(gtk_menu_shell_peek_menu_shell_data(shell));
+	if (window != NULL)
+		gtk_window_disconnect_menu_shell(window, shell);
 
 	if (pre_hijacked_menu_bar_unrealize != NULL)
 		pre_hijacked_menu_bar_unrealize(widget);
