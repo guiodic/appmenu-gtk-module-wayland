@@ -471,6 +471,10 @@ static void test_bar_reuse(void)
     assert_export(first, menubar);
     MenuShellData *shell = gtk_menu_shell_peek_menu_shell_data(GTK_MENU_SHELL(menubar));
 
+    gtk_window_connect_menu_shell(GTK_WINDOW(first), GTK_MENU_SHELL(menubar));
+    WindowData *data = gtk_window_peek_window_data(GTK_WINDOW(first));
+    g_assert_cmpuint(g_slist_length(data->menus), ==, 1);
+
     /* Exercise teardown after the window has already dropped its data. */
     g_object_set_qdata(G_OBJECT(first), appmenu_gtk_wayland_window_data_quark(), NULL);
     gtk_container_remove(GTK_CONTAINER(box), menubar);
